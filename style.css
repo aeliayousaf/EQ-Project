@@ -26,10 +26,102 @@ body {
 .toolbar {
   flex-shrink: 0;
   display: flex;
-  gap: 0.75rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
   padding: 0.75rem 1rem;
   background: linear-gradient(180deg, #12121a 0%, #0a0a0f 100%);
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.toolbar-start {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.toolbar-audio {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+.select-audio-mode {
+  min-width: 12rem;
+}
+
+.select-desktop {
+  min-width: 11rem;
+  max-width: 16rem;
+}
+
+.btn-ghost {
+  padding: 0.45rem 0.75rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border-radius: 8px;
+  cursor: pointer;
+  background: transparent;
+  color: rgba(232, 232, 237, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.btn-ghost:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.toolbar-style {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.toolbar-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: rgba(232, 232, 237, 0.65);
+  white-space: nowrap;
+}
+
+.select-style {
+  min-width: 14.5rem;
+  padding: 0.45rem 2rem 0.45rem 0.65rem;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: #e8e8ed;
+  background-color: #1e1e28;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23a0a0b8' d='M3 4.5L6 8l3-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.5rem center;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.select-style:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+  background-color: #252530;
+}
+
+.select-style:focus {
+  outline: none;
+  border-color: rgba(80, 180, 120, 0.55);
+  box-shadow: 0 0 0 2px rgba(80, 180, 120, 0.2);
+}
+
+.select-style:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .btn {

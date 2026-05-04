@@ -10,8 +10,41 @@
   <body>
     <div class="app">
       <header class="toolbar">
-        <button id="btnStart" type="button" class="btn btn-primary">Start Visualizer</button>
-        <button id="btnStop" type="button" class="btn btn-secondary" disabled>Stop</button>
+        <div class="toolbar-start">
+          <button id="btnStart" type="button" class="btn btn-primary">Start Visualizer</button>
+          <button id="btnStop" type="button" class="btn btn-secondary" disabled>Stop</button>
+        </div>
+        <div class="toolbar-audio">
+          <label for="audioInputMode" class="toolbar-label">Audio from</label>
+          <select id="audioInputMode" class="select-style select-audio-mode" aria-label="Audio input source">
+            <option value="mic">Microphone</option>
+            <option value="desktop">This PC (screen or window)</option>
+            <option value="picker">This PC (screen picker + system audio)</option>
+          </select>
+          <select id="desktopSourceSelect" class="select-style select-desktop" aria-label="Screen or window to capture" disabled hidden>
+            <option value="">Select a source…</option>
+          </select>
+          <button id="btnRefreshDesktop" type="button" class="btn btn-ghost" hidden disabled>Refresh list</button>
+        </div>
+        <div class="toolbar-style">
+          <label for="barStyle" class="toolbar-label">Bar look</label>
+          <select id="barStyle" class="select-style" aria-label="Equalizer bar appearance">
+            <option value="classic">Classic glow</option>
+            <option value="neon">Neon wire</option>
+            <option value="spectrum">Rainbow columns</option>
+            <option value="laser">Laser thin</option>
+            <option value="mirror">Mirror (up &amp; down)</option>
+            <option value="segments">LED segments</option>
+            <option value="ocean">Ocean gradient</option>
+            <option value="vintageMeter">Vintage meter stack</option>
+            <option value="analogLamps">Analog lamp ladder</option>
+            <option value="crtPhosphor">CRT phosphor</option>
+            <option value="rackHiFi">Rack / hi-fi panel</option>
+            <option value="vuStereo">Stereo VU + bars</option>
+            <option value="oscilloscope">Oscilloscope trace</option>
+            <option value="ledGhostMatrix">LED matrix (ghost)</option>
+          </select>
+        </div>
       </header>
 
       <main class="stage">
@@ -19,7 +52,7 @@
       </main>
 
       <footer class="footer">
-        <span id="statusLabel" class="status">Ready — click Start to use the microphone</span>
+        <span id="statusLabel" class="status">Ready — choose audio source, then click Start</span>
       </footer>
     </div>
 

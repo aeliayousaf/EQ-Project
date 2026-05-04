@@ -1,12 +1,15 @@
 /**
  * Preload script — runs before the renderer, with access to a subset of Node/Electron APIs.
- * contextBridge can expose safe IPC here if you add features later.
- * This app keeps all audio logic in the renderer using Web APIs only.
+ * Exposes a small bridge for desktop audio source listing (screen/window loopback).
  */
 
-const { contextBridge } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
-// Example: expose a version string for debugging (optional, harmless)
 contextBridge.exposeInMainWorld('appInfo', {
   name: 'Live EQ Visualizer',
+});
+
+contextBridge.exposeInMainWorld('desktopAudio', {
+  /** @returns {Promise<{ id: string, name: string }[]>} */
+  getSources: () => ipcRenderer.invoke('desktop-audio:get-sources'),
 });

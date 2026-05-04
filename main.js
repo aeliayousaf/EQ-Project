@@ -4,7 +4,7 @@
  */
 
 const path = require('path');
-const { app, BrowserWindow, session } = require('electron');
+const { app, BrowserWindow, session, ipcMain, desktopCapturer } = require('electron');
 
 let mainWindow = null;
 
@@ -30,10 +30,21 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  // Allow getUserMedia (microphone) from the renderer when Chromium asks Electron.
+  // Allow mic / camera and screen/window capture prompts from the renderer.
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    const ok = permission === 'media';
+    const ok = permission === 'media' || permission === 'display-capture';
     callback(ok);
+  });
+
+  /**
+   * List screens/windows for loopback-style capture (renderer uses source id with getUserMedia).
+   */
+  ipcMain.handle('desktop-audio:get-sources', async () => {
+    const sources = await desktopCapturer.getSources({
+      types: ['screen', 'window'],
+      fetchWindowIcons: false,
+    });
+    return sources.map((s) => ({ id: s.id, name: s.name }));
   });
 
   createWindow();

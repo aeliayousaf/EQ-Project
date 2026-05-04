@@ -1,6 +1,8 @@
 /**
  * Renderer: microphone capture via Web Audio API and canvas EQ visualization.
  * Uses AnalyserNode.getByteFrequencyData + requestAnimationFrame for smooth updates.
+ * Multiple bar “looks” are selectable from the toolbar dropdown (including
+ * vintage / broadcast styles similar to classic stock visualizer loops).
  */
 
 (function () {
@@ -11,6 +13,16 @@
   const btnStart = document.getElementById('btnStart');
   const btnStop = document.getElementById('btnStop');
   const statusLabel = document.getElementById('statusLabel');
+  const barStyleSelect = document.getElementById('barStyle');
+  const audioInputMode = document.getElementById('audioInputMode');
+  const desktopSourceSelect = document.getElementById('desktopSourceSelect');
+  const btnRefreshDesktop = document.getElementById('btnRefreshDesktop');
+
+  const STYLE_STORAGE_KEY = 'live-eq-bar-style';
+  const INPUT_MODE_STORAGE_KEY = 'live-eq-audio-input-mode';
+
+  /** @type {'mic'|'desktop'|'picker'} */
+  let activeInputMode = 'mic';
 
   /** @type {MediaStream|null} */
   let mediaStream = null;
@@ -20,8 +32,13 @@
   let analyser = null;
   /** @type {Uint8Array|null} */
   let frequencyData = null;
+  /** @type {Uint8Array|null} — waveform buffer for oscilloscope / VU smoothing */
+  let timeDomainData = null;
 
   let animationId = null;
+  /** Smoothed stereo VU levels for “Stereo VU + bars” look */
+  let vuSmoothedL = 0;
+  let vuSmoothedR = 0;
   /** Smoothed bar heights (0–1) for less jittery motion */
   const smoothed = [];
 
@@ -73,6 +90,919 @@
     return `rgb(${r},${g},${b})`;
   }
 
+  /** Rainbow hue by bar index (0–1). */
+  function columnHue(i, n) {
+    return `hsl(${Math.round((i / n) * 300 + 20)}, 92%, ${52}%)`;
+  }
+
+  function columnHueLight(i, n, amp) {
+    const L = 38 + amp * 32;
+    return `hsl(${Math.round((i / n) * 300 + 20)}, 88%, ${L}%)`;
+  }
+
+  /** RMS level 0–1 from getByteTimeDomainData buffer (centered bytes). */
+  function rmsFromTimeData(buf) {
+    if (!buf || !buf.length) {
+      return 0;
+    }
+    let s = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const v = (buf[i] - 128) / 128;
+      s += v * v;
+    }
+    return Math.min(1, Math.sqrt(s / buf.length) * 2.2);
+  }
+
+  function meanSlice(arr, start, end) {
+    let s = 0;
+    let n = 0;
+    for (let i = start; i < end && i < arr.length; i++) {
+      s += arr[i];
+      n++;
+    }
+    return n ? s / n : 0;
+  }
+
+  /** Downsample spectrum columns (max per bin) for wide “classic LED” columns. */
+  function aggregateHeightsMax(heights, targetCols) {
+    const n = heights.length;
+    const out = [];
+    const span = n / targetCols;
+    for (let j = 0; j < targetCols; j++) {
+      const i0 = Math.floor(j * span);
+      const i1 = Math.floor((j + 1) * span);
+      let mx = 0;
+      for (let i = i0; i < i1 && i < n; i++) {
+        if (heights[i] > mx) {
+          mx = heights[i];
+        }
+      }
+      out.push(mx);
+    }
+    return out;
+  }
+
+  /** Vintage stack color by row (0 = bottom). */
+  function vintageLampColor(row, rows, lit) {
+    if (!lit) {
+      return '#3a3228';
+    }
+    const t = row / Math.max(1, rows - 1);
+    if (t < 0.45) {
+      return '#f2e6a8';
+    }
+    if (t < 0.72) {
+      return '#e8b04a';
+    }
+    if (t < 0.88) {
+      return '#e07030';
+    }
+    return '#c82820';
+  }
+
+  /** Subtle horizontal scanlines (CRT / loop background look). */
+  function drawScanlines(c, w, h, step, color) {
+    c.save();
+    c.fillStyle = color;
+    for (let y = 0; y < h; y += step) {
+      c.fillRect(0, y, w, 1);
+    }
+    c.restore();
+  }
+
+  /**
+   * Single upper-semicircle VU with needle; value 0–1.
+   * Inspired by classic rack / broadcast meters (similar vibe to vintage bar loops).
+   */
+  function drawVuMeter(c, cx, cy, R, value, label) {
+    const v = Math.max(0, Math.min(1, value));
+    c.save();
+    c.beginPath();
+    c.arc(cx, cy, R, Math.PI, 0, true);
+    c.lineTo(cx + R, cy + R * 0.55);
+    c.lineTo(cx - R, cy + R * 0.55);
+    c.closePath();
+    const face = c.createRadialGradient(cx - R * 0.2, cy - R * 0.3, R * 0.1, cx, cy, R * 1.1);
+    face.addColorStop(0, '#f5ebe0');
+    face.addColorStop(1, '#c9b8a4');
+    c.fillStyle = face;
+    c.fill();
+    c.strokeStyle = '#1f1810';
+    c.lineWidth = Math.max(2, R * 0.06);
+    c.stroke();
+
+    // Ticks
+    c.strokeStyle = 'rgba(30,20,10,0.35)';
+    c.lineWidth = 1;
+    for (let i = 0; i <= 10; i++) {
+      const t = i / 10;
+      const ang = Math.PI * (1 - t);
+      const r0 = R * 0.78;
+      const r1 = R * 0.92;
+      c.beginPath();
+      c.moveTo(cx + Math.cos(ang) * r0, cy - Math.sin(ang) * r0);
+      c.lineTo(cx + Math.cos(ang) * r1, cy - Math.sin(ang) * r1);
+      c.stroke();
+    }
+
+    const theta = Math.PI * (1 - v);
+    const len = R * 0.68;
+    c.beginPath();
+    c.moveTo(cx, cy);
+    c.lineTo(cx + Math.cos(theta) * len, cy - Math.sin(theta) * len);
+    c.strokeStyle = '#120c08';
+    c.lineWidth = Math.max(1.5, R * 0.04);
+    c.stroke();
+    c.beginPath();
+    c.arc(cx + Math.cos(theta) * len, cy - Math.sin(theta) * len, R * 0.06, 0, Math.PI * 2);
+    c.fillStyle = '#2a1810';
+    c.fill();
+
+    c.fillStyle = 'rgba(40,30,20,0.55)';
+    c.font = `${Math.max(10, R * 0.18)}px system-ui,Segoe UI,sans-serif`;
+    c.textAlign = 'center';
+    c.fillText(label, cx, cy + R * 0.82);
+    c.restore();
+  }
+
+  /**
+   * Layout shared by all bar styles: positions are in canvas pixels.
+   */
+  function getLayout(w, h) {
+    const gap = Math.max(2, Math.floor(w / 400));
+    const totalGap = gap * (BAR_COUNT - 1);
+    const barWidth = (w - totalGap) / BAR_COUNT;
+    const baseY = h * 0.88;
+    const maxBar = h * 0.72;
+    const reflectTop = baseY + 4;
+    const reflectHeight = h * 0.18;
+    const centerY = h * 0.5;
+    return {
+      w,
+      h,
+      gap,
+      barWidth,
+      baseY,
+      maxBar,
+      reflectTop,
+      reflectHeight,
+      centerY,
+    };
+  }
+
+  /** Rounded rect fill; falls back to square on older engines. */
+  function fillRoundRect(c, x, y, width, height, radius) {
+    const r = Math.min(radius, width / 2, height / 2);
+    if (typeof c.roundRect === 'function') {
+      c.beginPath();
+      c.roundRect(x, y, width, height, r);
+      c.fill();
+    } else {
+      c.fillRect(x, y, width, height);
+    }
+  }
+
+  function strokeRoundRect(c, x, y, width, height, radius) {
+    const r = Math.min(radius, width / 2, height / 2);
+    if (typeof c.roundRect === 'function') {
+      c.beginPath();
+      c.roundRect(x, y, width, height, r);
+      c.stroke();
+    } else {
+      c.strokeRect(x, y, width, height);
+    }
+  }
+
+  /** Soft reflection under a bar sitting on baseY (classic styles). */
+  function drawReflection(c, x, refY, barWidth, barH, reflectHeight, fill, amp) {
+    const refH = Math.min(barH * 0.52, reflectHeight);
+    c.save();
+    const fade = c.createLinearGradient(0, refY, 0, refY + reflectHeight);
+    fade.addColorStop(0, fill);
+    fade.addColorStop(1, 'rgba(10,10,15,0)');
+    c.globalAlpha = 0.3 * (0.35 + amp);
+    c.fillStyle = fade;
+    c.fillRect(x, refY, barWidth, refH);
+    c.restore();
+  }
+
+  function drawBaseline(c, L, styleId) {
+    if (
+      styleId === 'vuStereo' ||
+      styleId === 'oscilloscope' ||
+      styleId === 'vintageMeter' ||
+      styleId === 'analogLamps' ||
+      styleId === 'crtPhosphor' ||
+      styleId === 'rackHiFi' ||
+      styleId === 'ledGhostMatrix'
+    ) {
+      return;
+    }
+    c.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    c.lineWidth = 1;
+    c.beginPath();
+    if (styleId === 'mirror') {
+      c.moveTo(0, L.centerY + 0.5);
+      c.lineTo(L.w, L.centerY + 0.5);
+    } else {
+      c.moveTo(0, L.baseY + 0.5);
+      c.lineTo(L.w, L.baseY + 0.5);
+    }
+    c.stroke();
+  }
+
+  /**
+   * Each style draws all bars for the current frame.
+   * @param {CanvasRenderingContext2D} c
+   * @param {ReturnType<typeof getLayout>} L
+   * @param {number[]} heights — length BAR_COUNT, values 0–1
+   */
+  const barStyles = {
+    classic(c, L, heights, _extra = {}) {
+      const { gap, barWidth, baseY, maxBar, reflectTop, reflectHeight } = L;
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const x = i * (barWidth + gap);
+        const amp = heights[i];
+        const barH = Math.max(2, amp * maxBar);
+        const y = baseY - barH;
+        const colorT = Math.pow(amp, 0.85);
+        const fill = heatColor(colorT);
+
+        c.save();
+        c.shadowColor = fill;
+        c.shadowBlur = 18 * (0.4 + amp);
+        c.fillStyle = fill;
+        c.fillRect(x, y, barWidth, barH);
+        c.restore();
+
+        c.fillStyle = fill;
+        c.fillRect(x, y, barWidth, barH);
+
+        const grad = c.createLinearGradient(x, y, x + barWidth, y);
+        grad.addColorStop(0, 'rgba(255,255,255,0.35)');
+        grad.addColorStop(0.45, 'rgba(255,255,255,0)');
+        grad.addColorStop(1, 'rgba(0,0,0,0.25)');
+        c.fillStyle = grad;
+        c.fillRect(x, y, barWidth, barH);
+
+        drawReflection(c, x, reflectTop, barWidth, barH, reflectHeight, fill, amp);
+      }
+    },
+
+    neon(c, L, heights, _extra = {}) {
+      const { gap, barWidth, baseY, maxBar, reflectTop, reflectHeight } = L;
+      const rad = Math.max(3, barWidth * 0.2);
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const x = i * (barWidth + gap);
+        const amp = heights[i];
+        const barH = Math.max(4, amp * maxBar);
+        const y = baseY - barH;
+        const colorT = Math.pow(amp, 0.75);
+        const stroke = heatColor(colorT);
+
+        c.save();
+        c.shadowColor = stroke;
+        c.shadowBlur = 22 * (0.35 + amp);
+        c.lineWidth = Math.max(1.5, barWidth * 0.12);
+        c.strokeStyle = stroke;
+        c.fillStyle = 'rgba(0,0,0,0.15)';
+        fillRoundRect(c, x, y, barWidth, barH, rad);
+        strokeRoundRect(c, x, y, barWidth, barH, rad);
+        c.restore();
+
+        c.save();
+        c.globalAlpha = 0.85;
+        c.strokeStyle = 'rgba(255,255,255,0.55)';
+        c.lineWidth = 1;
+        strokeRoundRect(c, x + 1, y + 1, barWidth - 2, barH - 2, rad * 0.6);
+        c.restore();
+
+        drawReflection(c, x, reflectTop, barWidth, barH, reflectHeight, stroke, amp);
+      }
+    },
+
+    spectrum(c, L, heights, _extra = {}) {
+      const { gap, barWidth, baseY, maxBar, reflectTop, reflectHeight } = L;
+      const rad = Math.max(2, barWidth * 0.15);
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const x = i * (barWidth + gap);
+        const amp = heights[i];
+        const barH = Math.max(3, amp * maxBar);
+        const y = baseY - barH;
+        const fill = columnHueLight(i, BAR_COUNT, amp);
+
+        const vg = c.createLinearGradient(x, y, x, baseY);
+        vg.addColorStop(0, fill);
+        vg.addColorStop(1, 'rgba(20,20,35,0.95)');
+
+        c.save();
+        c.shadowColor = columnHue(i, BAR_COUNT);
+        c.shadowBlur = 14 * (0.35 + amp);
+        c.fillStyle = vg;
+        fillRoundRect(c, x, y, barWidth, barH, rad);
+        c.restore();
+
+        c.fillStyle = 'rgba(255,255,255,0.2)';
+        c.fillRect(x + 1, y + 1, barWidth * 0.35, Math.min(barH * 0.35, 8));
+
+        drawReflection(c, x, reflectTop, barWidth, barH, reflectHeight, fill, amp);
+      }
+    },
+
+    laser(c, L, heights, _extra = {}) {
+      const { gap, barWidth, baseY, maxBar } = L;
+      const coreW = Math.max(2, barWidth * 0.22);
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const cellX = i * (barWidth + gap);
+        const cx = cellX + barWidth / 2 - coreW / 2;
+        const amp = heights[i];
+        const barH = Math.max(3, amp * maxBar);
+        const y = baseY - barH;
+        const colorT = Math.pow(amp, 0.9);
+        const fill = heatColor(colorT);
+
+        c.save();
+        c.shadowColor = fill;
+        c.shadowBlur = 28 * (0.25 + amp);
+        c.fillStyle = fill;
+        c.fillRect(cx, y, coreW, barH);
+        c.restore();
+
+        c.fillStyle = 'rgba(255,255,255,0.65)';
+        c.fillRect(cx, y, Math.max(1, coreW * 0.35), Math.min(barH, 6));
+      }
+    },
+
+    mirror(c, L, heights, _extra = {}) {
+      const { gap, barWidth, centerY, maxBar } = L;
+      const halfMax = maxBar * 0.42;
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const x = i * (barWidth + gap);
+        const amp = heights[i];
+        const half = Math.max(2, amp * halfMax);
+        const colorT = Math.pow(amp, 0.85);
+        const fill = heatColor(colorT);
+
+        c.save();
+        c.shadowColor = fill;
+        c.shadowBlur = 16 * (0.35 + amp);
+        c.fillStyle = fill;
+        c.fillRect(x, centerY - half, barWidth, half);
+        c.fillRect(x, centerY, barWidth, half);
+        c.restore();
+
+        const gloss = c.createLinearGradient(x, centerY - half, x + barWidth, centerY + half);
+        gloss.addColorStop(0, 'rgba(255,255,255,0.25)');
+        gloss.addColorStop(0.5, 'rgba(255,255,255,0)');
+        gloss.addColorStop(1, 'rgba(0,0,0,0.2)');
+        c.fillStyle = gloss;
+        c.fillRect(x, centerY - half, barWidth, half * 2);
+
+        // Subtle reflection only under the lower half of the bar
+        const bottomY = centerY + half;
+        c.save();
+        const fade = c.createLinearGradient(x, bottomY, x, bottomY + half * 1.25);
+        fade.addColorStop(0, fill);
+        fade.addColorStop(1, 'rgba(10,10,15,0)');
+        c.globalAlpha = 0.2 * (0.35 + amp);
+        c.fillStyle = fade;
+        c.fillRect(x, bottomY, barWidth, half * 1.25);
+        c.restore();
+      }
+    },
+
+    segments(c, L, heights, _extra = {}) {
+      const { gap, barWidth, baseY, maxBar } = L;
+      const rows = 14;
+      const segGap = Math.max(1, Math.floor(L.h / 500));
+      const segH = Math.max(3, (maxBar - (rows - 1) * segGap) / rows);
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const x = i * (barWidth + gap);
+        const amp = heights[i];
+        for (let r = 0; r < rows; r++) {
+          const threshold = (r + 1) / rows;
+          if (amp + 0.02 < threshold) {
+            continue;
+          }
+          // Stack from baseline: bottom row r=0 sits on baseY
+          const segY = baseY - (r + 1) * segH - r * segGap;
+          const segAmp = Math.min(1, (amp * rows - r) / 1.5);
+          const colorT = Math.pow(Math.max(0.15, segAmp / rows + amp * 0.7), 0.8);
+          const fill = heatColor(colorT);
+          c.save();
+          c.shadowColor = fill;
+          c.shadowBlur = 6;
+          c.fillStyle = fill;
+          fillRoundRect(c, x + 1, segY, barWidth - 2, segH, 2);
+          c.restore();
+        }
+      }
+    },
+
+    ocean(c, L, heights, _extra = {}) {
+      const { gap, barWidth, baseY, maxBar, reflectTop, reflectHeight } = L;
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const x = i * (barWidth + gap);
+        const amp = heights[i];
+        const barH = Math.max(3, amp * maxBar);
+        const y = baseY - barH;
+        const vg = c.createLinearGradient(x, y, x, baseY);
+        vg.addColorStop(0, `rgba(0, 220, 200, ${0.35 + amp * 0.55})`);
+        vg.addColorStop(0.45, `rgba(60, 120, 255, ${0.4 + amp * 0.45})`);
+        vg.addColorStop(1, 'rgba(40, 30, 90, 0.95)');
+
+        c.save();
+        c.shadowColor = 'rgba(0, 200, 220, 0.6)';
+        c.shadowBlur = 14 * (0.3 + amp);
+        c.fillStyle = vg;
+        fillRoundRect(c, x, y, barWidth, barH, Math.max(2, barWidth * 0.12));
+        c.restore();
+
+        const fillMid = `rgba(120, 200, 255, ${0.5 + amp * 0.35})`;
+        drawReflection(c, x, reflectTop, barWidth, barH, reflectHeight, fillMid, amp);
+      }
+    },
+
+    /** Warm paper + dark bezel segments (vintage broadcast / loop style). */
+    vintageMeter(c, L, heights, _extra = {}) {
+      const g = c.createLinearGradient(0, 0, 0, L.h);
+      g.addColorStop(0, '#4a3d2e');
+      g.addColorStop(0.45, '#2a2218');
+      g.addColorStop(1, '#120e0a');
+      c.fillStyle = g;
+      c.fillRect(0, 0, L.w, L.h);
+
+      const { gap, barWidth, baseY, maxBar } = L;
+      const rows = 16;
+      const segGap = 2;
+      const segH = Math.max(2, (maxBar - (rows - 1) * segGap) / rows);
+
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const x = i * (barWidth + gap);
+        const amp = heights[i];
+        const inset = Math.max(1, barWidth * 0.08);
+        c.strokeStyle = '#0a0806';
+        c.lineWidth = 2;
+        strokeRoundRect(c, x, baseY - maxBar - inset, barWidth, maxBar + inset * 1.2, 3);
+        c.fillStyle = 'rgba(0,0,0,0.25)';
+        fillRoundRect(c, x + inset * 0.5, baseY - maxBar, barWidth - inset, maxBar, 2);
+
+        for (let r = 0; r < rows; r++) {
+          const threshold = (r + 1) / rows;
+          const lit = amp + 0.03 >= threshold;
+          const segY = baseY - (r + 1) * segH - r * segGap;
+          const fill = vintageLampColor(r, rows, lit);
+          c.fillStyle = fill;
+          fillRoundRect(c, x + inset, segY, barWidth - inset * 2, segH - 1, 1);
+          c.strokeStyle = 'rgba(0,0,0,0.45)';
+          c.lineWidth = 1;
+          c.strokeRect(x + inset + 0.5, segY + 0.5, barWidth - inset * 2 - 1, segH - 2);
+        }
+      }
+    },
+
+    /** Incandescent “lamp” blocks with deep panel recess. */
+    analogLamps(c, L, heights, _extra = {}) {
+      c.fillStyle = '#0c0c0c';
+      c.fillRect(0, 0, L.w, L.h);
+      const { gap, barWidth, baseY, maxBar } = L;
+      const rows = 12;
+      const segGap = 3;
+      const segH = Math.max(4, (maxBar - (rows - 1) * segGap) / rows);
+
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const x = i * (barWidth + gap);
+        const amp = heights[i];
+        for (let r = 0; r < rows; r++) {
+          const threshold = (r + 1) / rows;
+          const lit = amp + 0.02 >= threshold;
+          const segY = baseY - (r + 1) * segH - r * segGap;
+          const bx = x + 1;
+          const bw = barWidth - 2;
+          const bh = segH - 2;
+          c.fillStyle = lit ? '#1a140c' : '#050505';
+          fillRoundRect(c, bx, segY, bw, bh, 2);
+          if (lit) {
+            const bulb = c.createRadialGradient(
+              bx + bw * 0.35,
+              segY + bh * 0.35,
+              1,
+              bx + bw * 0.5,
+              segY + bh * 0.5,
+              Math.max(bw, bh) * 0.85
+            );
+            bulb.addColorStop(0, 'rgba(255,252,220,0.95)');
+            bulb.addColorStop(0.35, 'rgba(255,200,90,0.75)');
+            bulb.addColorStop(0.7, 'rgba(200,90,30,0.45)');
+            bulb.addColorStop(1, 'rgba(40,20,10,0.15)');
+            c.fillStyle = bulb;
+            fillRoundRect(c, bx + 1, segY + 1, bw - 2, bh - 2, 2);
+          }
+          c.strokeStyle = 'rgba(255,255,255,0.06)';
+          c.lineWidth = 1;
+          strokeRoundRect(c, bx + 0.5, segY + 0.5, bw - 1, bh - 1, 2);
+        }
+      }
+    },
+
+    /** Monochrome green phosphor on black + faint scanlines. */
+    crtPhosphor(c, L, heights, _extra = {}) {
+      c.fillStyle = '#030502';
+      c.fillRect(0, 0, L.w, L.h);
+      const { gap, barWidth, baseY, maxBar } = L;
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const x = i * (barWidth + gap);
+        const amp = heights[i];
+        const barH = Math.max(2, amp * maxBar);
+        const y = baseY - barH;
+        const g = Math.min(255, 40 + amp * 210);
+        const fill = `rgb(20,${g},55)`;
+        c.save();
+        c.shadowColor = `rgba(40,${Math.min(255, g + 40)},90,0.65)`;
+        c.shadowBlur = 20 * (0.25 + amp);
+        c.fillStyle = fill;
+        c.fillRect(x, y, barWidth, barH);
+        c.restore();
+        c.fillStyle = 'rgba(200,255,210,0.2)';
+        c.fillRect(x, y, Math.max(1, barWidth * 0.35), Math.min(barH, 6));
+      }
+      drawScanlines(c, L.w, L.h, 3, 'rgba(0,0,0,0.14)');
+      c.save();
+      const vg = c.createRadialGradient(L.w * 0.5, L.h * 0.45, L.h * 0.1, L.w * 0.5, L.h * 0.5, L.h * 0.75);
+      vg.addColorStop(0, 'rgba(0,0,0,0)');
+      vg.addColorStop(1, 'rgba(0,0,0,0.45)');
+      c.fillStyle = vg;
+      c.fillRect(0, 0, L.w, L.h);
+      c.restore();
+    },
+
+    /** Wood-grain tone rack with cream window and bold bars. */
+    rackHiFi(c, L, heights, _extra = {}) {
+      const bg = c.createLinearGradient(0, 0, L.w, L.h);
+      bg.addColorStop(0, '#3e2e22');
+      bg.addColorStop(0.5, '#2a1e16');
+      bg.addColorStop(1, '#1a120e');
+      c.fillStyle = bg;
+      c.fillRect(0, 0, L.w, L.h);
+
+      const margin = L.w * 0.06;
+      const panelX = margin;
+      const panelY = L.h * 0.12;
+      const panelW = L.w - margin * 2;
+      const panelH = L.h * 0.72;
+      c.fillStyle = '#d8cbb8';
+      c.strokeStyle = '#0d0806';
+      c.lineWidth = 3;
+      fillRoundRect(c, panelX, panelY, panelW, panelH, 6);
+      strokeRoundRect(c, panelX, panelY, panelW, panelH, 6);
+
+      const innerX = panelX + panelW * 0.04;
+      const innerY = panelY + panelH * 0.1;
+      const innerW = panelW * 0.92;
+      const innerH = panelH * 0.78;
+      c.fillStyle = '#0f0e0c';
+      fillRoundRect(c, innerX, innerY, innerW, innerH, 4);
+
+      const baseY = innerY + innerH * 0.92;
+      const maxBar = innerH * 0.78;
+      const gap = Math.max(2, Math.floor(innerW / 400));
+      const totalGap = gap * (BAR_COUNT - 1);
+      const barWidth = (innerW - totalGap) / BAR_COUNT;
+
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const x = innerX + i * (barWidth + gap);
+        const amp = heights[i];
+        const barH = Math.max(3, amp * maxBar);
+        const y = baseY - barH;
+        const colorT = Math.pow(amp, 0.82);
+        const fill = heatColor(colorT);
+        c.strokeStyle = 'rgba(0,0,0,0.65)';
+        c.lineWidth = 2;
+        c.fillStyle = '#f2ebe4';
+        c.fillRect(x - 1, y - 1, barWidth + 2, barH + 2);
+        c.fillStyle = fill;
+        c.fillRect(x, y, barWidth, barH);
+        c.strokeRect(x - 1, y - 1, barWidth + 2, barH + 2);
+      }
+    },
+
+    /** Dual vintage VU meters + compact bar row (stereo-ish from mono spectrum). */
+    vuStereo(c, L, heights, extra = {}) {
+      const g = c.createLinearGradient(0, 0, 0, L.h);
+      g.addColorStop(0, '#2c2620');
+      g.addColorStop(1, '#12100c');
+      c.fillStyle = g;
+      c.fillRect(0, 0, L.w, L.h);
+
+      const left = meanSlice(heights, 0, BAR_COUNT / 2);
+      const right = meanSlice(heights, BAR_COUNT / 2, BAR_COUNT);
+      const rms = extra.timeRms != null ? extra.timeRms : 0;
+      const lNeed = Math.min(1, left * 0.82 + rms * 0.28);
+      const rNeed = Math.min(1, right * 0.82 + rms * 0.28);
+      const smooth = 0.88;
+      vuSmoothedL = vuSmoothedL * smooth + lNeed * (1 - smooth);
+      vuSmoothedR = vuSmoothedR * smooth + rNeed * (1 - smooth);
+
+      const stripH = L.h * 0.38;
+      const baseY = stripH * 0.82;
+      const maxBar = stripH * 0.62;
+      const gap = Math.max(2, Math.floor(L.w / 400));
+      const totalGap = gap * (BAR_COUNT - 1);
+      const barWidth = (L.w - totalGap) / BAR_COUNT;
+
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const x = i * (barWidth + gap);
+        const amp = heights[i];
+        const barH = Math.max(2, amp * maxBar);
+        const y = baseY - barH;
+        const fill = heatColor(Math.pow(amp, 0.85));
+        c.fillStyle = 'rgba(0,0,0,0.35)';
+        fillRoundRect(c, x + 0.5, y - 1, barWidth - 1, barH + 2, 2);
+        c.fillStyle = fill;
+        fillRoundRect(c, x + 1, y, barWidth - 2, barH, 2);
+      }
+
+      c.strokeStyle = 'rgba(255,255,255,0.08)';
+      c.beginPath();
+      c.moveTo(0, stripH + 0.5);
+      c.lineTo(L.w, stripH + 0.5);
+      c.stroke();
+
+      const R = Math.min(L.w, L.h) * 0.14;
+      const y0 = L.h * 0.72;
+      drawVuMeter(c, L.w * 0.28, y0, R, vuSmoothedL, 'L');
+      drawVuMeter(c, L.w * 0.72, y0, R, vuSmoothedR, 'R');
+    },
+
+    /**
+     * Classic segmented LED EQ: ~12 columns, stacked rounded segments,
+     * green → yellow → red by row, dim “ghost” segments for inactive rows.
+     */
+    ledGhostMatrix(c, L, heights, _extra = {}) {
+      const LED_COLS = 12;
+      const LED_ROWS = 18;
+      const cols = aggregateHeightsMax(heights, LED_COLS);
+
+      c.fillStyle = '#000000';
+      c.fillRect(0, 0, L.w, L.h);
+
+      const colGap = Math.max(4, Math.floor(L.w / 140));
+      const totalColGap = colGap * (LED_COLS - 1);
+      const colW = (L.w - totalColGap) / LED_COLS;
+      const baseY = L.h * 0.88;
+      const maxStack = L.h * 0.72;
+      const segGap = Math.max(2, Math.floor(maxStack / 90));
+      const segH = Math.max(3, (maxStack - (LED_ROWS - 1) * segGap) / LED_ROWS);
+      const rad = Math.max(1.5, Math.min(4, segH * 0.22));
+
+      /** Row color zone: bottom ~55% green, next band yellow, top red. */
+      function zoneForRow(r) {
+        if (r < 10) {
+          return 'g';
+        }
+        if (r < 14) {
+          return 'y';
+        }
+        return 'r';
+      }
+
+      function dimFill(z) {
+        if (z === 'g') {
+          return 'rgb(4,36,10)';
+        }
+        if (z === 'y') {
+          return 'rgb(38,36,6)';
+        }
+        return 'rgb(42,6,8)';
+      }
+
+      function litFill(z) {
+        if (z === 'g') {
+          return '#00ff66';
+        }
+        if (z === 'y') {
+          return '#ffff00';
+        }
+        return '#ff0000';
+      }
+
+      for (let col = 0; col < LED_COLS; col++) {
+        const x = col * (colW + colGap);
+        const amp = cols[col];
+
+        for (let r = 0; r < LED_ROWS; r++) {
+          const segY = baseY - (r + 1) * segH - r * segGap;
+          const z = zoneForRow(r);
+          c.fillStyle = dimFill(z);
+          fillRoundRect(c, x, segY, colW, segH, rad);
+        }
+
+        for (let r = 0; r < LED_ROWS; r++) {
+          const threshold = (r + 1) / LED_ROWS;
+          if (amp + 0.015 < threshold) {
+            continue;
+          }
+          const segY = baseY - (r + 1) * segH - r * segGap;
+          const z = zoneForRow(r);
+          const fill = litFill(z);
+          c.save();
+          c.shadowColor = fill;
+          c.shadowBlur = 8;
+          c.fillStyle = fill;
+          fillRoundRect(c, x, segY, colW, segH, rad);
+          c.restore();
+          c.fillStyle = 'rgba(255,255,255,0.22)';
+          c.fillRect(x + 1, segY + 1, colW * 0.35, Math.min(segH * 0.45, 5));
+        }
+      }
+    },
+
+    /** Green phosphor waveform (time domain), vintage scope look. */
+    oscilloscope(c, L, _heights, extra = {}) {
+      c.fillStyle = '#061208';
+      c.fillRect(0, 0, L.w, L.h);
+
+      const mid = L.centerY;
+      c.strokeStyle = 'rgba(30,90,45,0.35)';
+      c.lineWidth = 1;
+      for (let x = 0; x < L.w; x += 40) {
+        c.beginPath();
+        c.moveTo(x, 0);
+        c.lineTo(x, L.h);
+        c.stroke();
+      }
+      for (let y = 0; y < L.h; y += 40) {
+        c.beginPath();
+        c.moveTo(0, y);
+        c.lineTo(L.w, y);
+        c.stroke();
+      }
+
+      c.strokeStyle = 'rgba(50,140,70,0.25)';
+      c.beginPath();
+      c.moveTo(0, mid);
+      c.lineTo(L.w, mid);
+      c.stroke();
+
+      const buf = extra.timeDomainData;
+      if (buf && buf.length) {
+        const ampY = L.h * 0.32;
+        c.beginPath();
+        for (let i = 0; i < buf.length; i++) {
+          const v = (buf[i] - 128) / 128;
+          const x = (i / (buf.length - 1)) * L.w;
+          const y = mid - v * ampY;
+          if (i === 0) {
+            c.moveTo(x, y);
+          } else {
+            c.lineTo(x, y);
+          }
+        }
+        c.save();
+        c.strokeStyle = '#5dff8f';
+        c.lineWidth = 2;
+        c.shadowColor = 'rgba(80,255,140,0.55)';
+        c.shadowBlur = 12;
+        c.stroke();
+        c.restore();
+      }
+
+      drawScanlines(c, L.w, L.h, 4, 'rgba(0,0,0,0.1)');
+    },
+  };
+
+  function getBarStyleId() {
+    const id = barStyleSelect.value;
+    return barStyles[id] ? id : 'classic';
+  }
+
+  function restoreBarStyleFromStorage() {
+    try {
+      const saved = localStorage.getItem(STYLE_STORAGE_KEY);
+      if (saved && barStyles[saved]) {
+        barStyleSelect.value = saved;
+      }
+    } catch (_) {
+      /* private mode or blocked storage */
+    }
+  }
+
+  function persistBarStyle() {
+    try {
+      localStorage.setItem(STYLE_STORAGE_KEY, getBarStyleId());
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  function hasDesktopBridge() {
+    return typeof window.desktopAudio !== 'undefined' && window.desktopAudio && typeof window.desktopAudio.getSources === 'function';
+  }
+
+  function restoreInputModeFromStorage() {
+    try {
+      const saved = localStorage.getItem(INPUT_MODE_STORAGE_KEY);
+      if (saved === 'mic' || saved === 'desktop' || saved === 'picker') {
+        audioInputMode.value = saved;
+      }
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  function persistInputMode() {
+    try {
+      localStorage.setItem(INPUT_MODE_STORAGE_KEY, audioInputMode.value);
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  function updateDesktopSourceUi() {
+    const mode = audioInputMode.value;
+    const showList = mode === 'desktop' && hasDesktopBridge();
+    desktopSourceSelect.hidden = !showList;
+    btnRefreshDesktop.hidden = !showList;
+    if (!showList) {
+      desktopSourceSelect.disabled = true;
+      btnRefreshDesktop.disabled = true;
+      return;
+    }
+    desktopSourceSelect.disabled = false;
+    btnRefreshDesktop.disabled = false;
+  }
+
+  function setAudioControlsDisabled(disabled) {
+    audioInputMode.disabled = disabled;
+    const showList = audioInputMode.value === 'desktop' && hasDesktopBridge();
+    desktopSourceSelect.disabled = disabled || !showList;
+    btnRefreshDesktop.disabled = disabled || !showList;
+  }
+
+  /** Fill screen/window list from Electron main (desktopCapturer). */
+  async function loadDesktopSources() {
+    if (!hasDesktopBridge()) {
+      return;
+    }
+    desktopSourceSelect.innerHTML = '';
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'Select a source…';
+    desktopSourceSelect.appendChild(placeholder);
+    try {
+      const sources = await window.desktopAudio.getSources();
+      const sorted = [...sources].sort((a, b) => {
+        const as = /screen|entire|display/i.test(a.name) ? 0 : 1;
+        const bs = /screen|entire|display/i.test(b.name) ? 0 : 1;
+        return as - bs || a.name.localeCompare(b.name);
+      });
+      for (const s of sorted) {
+        const opt = document.createElement('option');
+        opt.value = s.id;
+        opt.textContent = s.name;
+        desktopSourceSelect.appendChild(opt);
+      }
+      if (sorted.length && desktopSourceSelect.options.length > 1) {
+        desktopSourceSelect.selectedIndex = 1;
+      }
+    } catch (err) {
+      console.error(err);
+      const errOpt = document.createElement('option');
+      errOpt.value = '';
+      errOpt.textContent = 'Could not load sources';
+      desktopSourceSelect.appendChild(errOpt);
+    }
+  }
+
+  /**
+   * Loopback-style capture from a desktopCapturer id (Electron).
+   * Keeps a silent video track so Chromium keeps the audio graph alive.
+   */
+  async function acquireDesktopStreamById(sourceId) {
+    return navigator.mediaDevices.getUserMedia({
+      audio: {
+        mandatory: {
+          chromeMediaSource: 'desktop',
+          chromeMediaSourceId: sourceId,
+        },
+      },
+      video: {
+        mandatory: {
+          chromeMediaSource: 'desktop',
+          chromeMediaSourceId: sourceId,
+        },
+      },
+    });
+  }
+
+  /** Windows-friendly: user picks a display and can tick “Share system audio”. */
+  async function acquireDisplayMediaStream() {
+    return navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: true,
+    });
+  }
+
   function drawFrame() {
     if (!analyser || !frequencyData) {
       return;
@@ -84,7 +1014,6 @@
 
     analyser.getByteFrequencyData(frequencyData);
 
-    // Bin indices: skip very low bins (rumble), spread across spectrum
     const binCount = frequencyData.length;
     const lowSkip = 2;
     const usable = binCount - lowSkip - 1;
@@ -102,95 +1031,83 @@
       barHeights.push(smoothed[i]);
     }
 
-    // Clear with dark background
+    const styleId = getBarStyleId();
+    const needsTime = styleId === 'vuStereo' || styleId === 'oscilloscope';
+    const extra = {};
+    if (needsTime && timeDomainData) {
+      analyser.getByteTimeDomainData(timeDomainData);
+      extra.timeDomainData = timeDomainData;
+      extra.timeRms = rmsFromTimeData(timeDomainData);
+    }
+
     ctx.fillStyle = '#0a0a0f';
     ctx.fillRect(0, 0, w, h);
 
-    const gap = Math.max(2, Math.floor(w / 400));
-    const totalGap = gap * (BAR_COUNT - 1);
-    const barWidth = (w - totalGap) / BAR_COUNT;
-    const baseY = h * 0.88;
-    const maxBar = h * 0.72;
-    const reflectTop = baseY + 4;
-    const reflectHeight = h * 0.18;
-
-    for (let i = 0; i < BAR_COUNT; i++) {
-      const x = i * (barWidth + gap);
-      const amp = barHeights[i];
-      const barH = Math.max(2, amp * maxBar);
-      const y = baseY - barH;
-
-      const colorT = Math.pow(amp, 0.85);
-      const fill = heatColor(colorT);
-
-      // Glow: wider soft rect behind bar
-      ctx.save();
-      ctx.shadowColor = fill;
-      ctx.shadowBlur = 18 * (0.4 + amp);
-      ctx.fillStyle = fill;
-      ctx.fillRect(x, y, barWidth, barH);
-      ctx.restore();
-
-      // Solid core
-      ctx.fillStyle = fill;
-      ctx.fillRect(x, y, barWidth, barH);
-
-      // Highlight edge
-      const grad = ctx.createLinearGradient(x, y, x + barWidth, y);
-      grad.addColorStop(0, 'rgba(255,255,255,0.35)');
-      grad.addColorStop(0.45, 'rgba(255,255,255,0)');
-      grad.addColorStop(1, 'rgba(0,0,0,0.25)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(x, y, barWidth, barH);
-
-      // Reflection: short bar below baseline, vertical fade (subtle mirror)
-      const refH = Math.min(barH * 0.52, reflectHeight);
-      const refY = reflectTop;
-      ctx.save();
-      const fade = ctx.createLinearGradient(0, refY, 0, refY + reflectHeight);
-      fade.addColorStop(0, fill);
-      fade.addColorStop(1, 'rgba(10,10,15,0)');
-      ctx.globalAlpha = 0.3 * (0.35 + amp);
-      ctx.fillStyle = fade;
-      ctx.fillRect(x, refY, barWidth, refH);
-      ctx.restore();
-    }
-
-    // Soft floor line
-    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, baseY + 0.5);
-    ctx.lineTo(w, baseY + 0.5);
-    ctx.stroke();
+    const L = getLayout(w, h);
+    barStyles[styleId](ctx, L, barHeights, extra);
+    drawBaseline(ctx, L, styleId);
 
     animationId = requestAnimationFrame(drawFrame);
   }
 
   async function startVisualizer() {
+    const mode = audioInputMode.value;
     btnStart.disabled = true;
-    setStatus('Requesting microphone access…', false);
+    setAudioControlsDisabled(true);
 
     try {
-      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (mode === 'desktop' && !hasDesktopBridge()) {
+        setStatus('Desktop source list needs the Electron app (not a plain browser tab).', false);
+        btnStart.disabled = false;
+        setAudioControlsDisabled(false);
+        return;
+      }
+
+      if (mode === 'mic') {
+        setStatus('Requesting microphone…', false);
+        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        activeInputMode = 'mic';
+      } else if (mode === 'desktop') {
+        setStatus('Starting desktop capture…', false);
+        const sourceId = desktopSourceSelect.value;
+        if (!sourceId) {
+          setStatus('Pick a screen or window in the list (use Refresh if empty).', false);
+          btnStart.disabled = false;
+          setAudioControlsDisabled(false);
+          return;
+        }
+        mediaStream = await acquireDesktopStreamById(sourceId);
+        activeInputMode = 'desktop';
+      } else if (mode === 'picker') {
+        setStatus('Choose what to share — turn on “Share system audio” if you want PC sound (Windows).', false);
+        mediaStream = await acquireDisplayMediaStream();
+        if (!mediaStream.getAudioTracks().length) {
+          mediaStream.getTracks().forEach((t) => t.stop());
+          mediaStream = null;
+          throw new Error('NO_SYSTEM_AUDIO');
+        }
+        activeInputMode = 'picker';
+      }
 
       audioContext = new AudioContext();
       if (audioContext.state === 'suspended') {
         await audioContext.resume();
       }
-      const source = audioContext.createMediaStreamSource(mediaStream);
+      const graphSource = audioContext.createMediaStreamSource(mediaStream);
 
       analyser = audioContext.createAnalyser();
       analyser.fftSize = FFT_SIZE;
       analyser.smoothingTimeConstant = 0.5;
 
-      source.connect(analyser);
-      // Do not connect to destination — avoids feedback (mic → speakers)
+      graphSource.connect(analyser);
 
       frequencyData = new Uint8Array(analyser.frequencyBinCount);
+      timeDomainData = new Uint8Array(analyser.fftSize);
 
       btnStop.disabled = false;
-      setStatus('Listening to microphone', true);
+      const listenLabel =
+        activeInputMode === 'mic' ? 'Listening to microphone' : 'Capturing computer audio';
+      setStatus(listenLabel, true);
 
       if (animationId) {
         cancelAnimationFrame(animationId);
@@ -199,8 +1116,15 @@
       drawFrame();
     } catch (err) {
       console.error(err);
-      setStatus('Microphone access denied or unavailable.', false);
+      if (err && err.message === 'NO_SYSTEM_AUDIO') {
+        setStatus('No audio in that share — try “This PC (screen or window)” or enable system audio in the picker.', false);
+      } else if (mode === 'mic') {
+        setStatus('Microphone access denied or unavailable.', false);
+      } else {
+        setStatus('Desktop capture was cancelled or failed.', false);
+      }
       btnStart.disabled = false;
+      setAudioControlsDisabled(false);
       await stopVisualizer();
     }
   }
@@ -223,13 +1147,17 @@
 
     analyser = null;
     frequencyData = null;
+    timeDomainData = null;
+    vuSmoothedL = 0;
+    vuSmoothedR = 0;
     smoothed.length = 0;
 
     btnStop.disabled = true;
     btnStart.disabled = false;
+    setAudioControlsDisabled(false);
 
     if (!statusLabel.textContent.includes('denied')) {
-      setStatus('Ready — click Start to use the microphone', false);
+      setStatus('Ready — choose audio source, then click Start', false);
     }
 
     resizeCanvas();
@@ -245,10 +1173,32 @@
     stopVisualizer();
   });
 
+  barStyleSelect.addEventListener('change', () => {
+    persistBarStyle();
+  });
+
+  audioInputMode.addEventListener('change', () => {
+    persistInputMode();
+    updateDesktopSourceUi();
+    if (audioInputMode.value === 'desktop' && hasDesktopBridge()) {
+      loadDesktopSources();
+    }
+  });
+
+  btnRefreshDesktop.addEventListener('click', () => {
+    loadDesktopSources();
+  });
+
   window.addEventListener('resize', () => {
     resizeCanvas();
   });
 
+  restoreBarStyleFromStorage();
+  restoreInputModeFromStorage();
+  updateDesktopSourceUi();
+  if (audioInputMode.value === 'desktop' && hasDesktopBridge()) {
+    loadDesktopSources();
+  }
   resizeCanvas();
   ctx.fillStyle = '#0a0a0f';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
