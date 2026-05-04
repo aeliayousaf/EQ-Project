@@ -1,0 +1,103 @@
+/* Full-window dark layout; canvas fills remaining space above footer */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  font-family: system-ui, "Segoe UI", Roboto, sans-serif;
+  background: #0a0a0f;
+  color: #e8e8ed;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 0;
+}
+
+.toolbar {
+  flex-shrink: 0;
+  display: flex;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  background: linear-gradient(180deg, #12121a 0%, #0a0a0f 100%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.btn {
+  padding: 0.5rem 1rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  border-radius: 8px;
+  border: none;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn:not(:disabled):hover {
+  transform: translateY(-1px);
+}
+
+.btn-primary {
+  background: linear-gradient(180deg, #2d8f4e 0%, #1e6b38 100%);
+  color: #fff;
+  box-shadow: 0 2px 12px rgba(45, 143, 78, 0.35);
+}
+
+.btn-primary:not(:disabled):hover {
+  box-shadow: 0 4px 16px rgba(45, 143, 78, 0.45);
+}
+
+.btn-secondary {
+  background: #2a2a36;
+  color: #e8e8ed;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.btn-secondary:not(:disabled):hover {
+  background: #343442;
+}
+
+.stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background: radial-gradient(ellipse 80% 60% at 50% 40%, #151520 0%, #0a0a0f 70%);
+}
+
+#eqCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.footer {
+  flex-shrink: 0;
+  padding: 0.5rem 1rem;
+  font-size: 0.8rem;
+  letter-spacing: 0.02em;
+  color: rgba(232, 232, 237, 0.55);
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  background: #08080c;
+}
+
+.status {
+  display: inline-block;
+}
+
+.status.listening {
+  color: rgba(120, 220, 160, 0.85);
+}

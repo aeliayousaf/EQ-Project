@@ -1,0 +1,51 @@
+{
+  "name": "live-eq-visualizer",
+  "version": "1.0.0",
+  "description": "Live microphone equalizer visualizer for Windows",
+  "main": "main.js",
+  "author": "",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "prebuild": "node scripts/ensure-ico.js",
+    "build": "electron-builder --win --publish never"
+  },
+  "build": {
+    "appId": "com.liveeq.visualizer",
+    "productName": "Live EQ Visualizer",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "style.css",
+      "renderer.js"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerHeaderIcon": "build/icon.ico",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    }
+  },
+  "devDependencies": {
+    "electron": "^28.3.3",
+    "electron-builder": "^24.13.3",
+    "png-to-ico": "^2.1.8",
+    "pngjs": "^7.0.0"
+  }
+}

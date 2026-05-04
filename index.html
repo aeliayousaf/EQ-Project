@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; connect-src 'self' blob:;" />
+    <title>Live EQ Visualizer</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="toolbar">
+        <button id="btnStart" type="button" class="btn btn-primary">Start Visualizer</button>
+        <button id="btnStop" type="button" class="btn btn-secondary" disabled>Stop</button>
+      </header>
+
+      <main class="stage">
+        <canvas id="eqCanvas" aria-label="Live equalizer visualization"></canvas>
+      </main>
+
+      <footer class="footer">
+        <span id="statusLabel" class="status">Ready — click Start to use the microphone</span>
+      </footer>
+    </div>
+
+    <script src="renderer.js"></script>
+  </body>
+</html>
