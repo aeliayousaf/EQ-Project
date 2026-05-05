@@ -19,7 +19,12 @@
   const barStyleSelect = document.getElementById('barStyle');
   const audioInputMode = document.getElementById('audioInputMode');
   const desktopSourceSelect = document.getElementById('desktopSourceSelect');
+  const btnChooseDesktopSource = document.getElementById('btnChooseDesktopSource');
   const desktopSourceGrid = document.getElementById('desktopSourceGrid');
+  const desktopSourceInfo = document.getElementById('desktopSourceInfo');
+  const btnUseNativePicker = document.getElementById('btnUseNativePicker');
+  const desktopSourceModal = document.getElementById('desktopSourceModal');
+  const btnCloseDesktopModal = document.getElementById('btnCloseDesktopModal');
   const btnRefreshDesktop = document.getElementById('btnRefreshDesktop');
   const micSensitivity = document.getElementById('micSensitivity');
   const sensitivityValue = document.getElementById('sensitivityValue');
@@ -73,6 +78,18 @@
     const label = open ? 'Hide controls' : 'Show controls';
     btnToggleMenu.setAttribute('aria-label', label);
     btnToggleMenu.setAttribute('title', label);
+  }
+
+  function setDesktopModalOpen(open) {
+    if (!desktopSourceModal) {
+      return;
+    }
+    desktopSourceModal.hidden = !open;
+    desktopSourceModal.setAttribute('aria-hidden', open ? 'false' : 'true');
+    if (open) {
+      // Always refresh sources when opening to avoid stale/blank modal state.
+      loadDesktopSources();
+    }
   }
 
   function updateSensitivityLabel() {
@@ -1082,21 +1099,22 @@
     const showList = mode === 'desktop' && hasDesktopBridge();
     // Keep native select hidden; we use thumbnail cards as the visual picker.
     desktopSourceSelect.hidden = true;
-    if (desktopSourceGrid) {
-      desktopSourceGrid.hidden = !showList;
+    if (btnChooseDesktopSource) {
+      btnChooseDesktopSource.hidden = !showList;
     }
     btnRefreshDesktop.hidden = !showList;
     if (!showList) {
       desktopSourceSelect.disabled = true;
-      if (desktopSourceGrid) {
-        desktopSourceGrid.setAttribute('aria-disabled', 'true');
+      if (btnChooseDesktopSource) {
+        btnChooseDesktopSource.disabled = true;
       }
       btnRefreshDesktop.disabled = true;
+      setDesktopModalOpen(false);
       return;
     }
     desktopSourceSelect.disabled = false;
-    if (desktopSourceGrid) {
-      desktopSourceGrid.setAttribute('aria-disabled', 'false');
+    if (btnChooseDesktopSource) {
+      btnChooseDesktopSource.disabled = false;
     }
     btnRefreshDesktop.disabled = false;
   }
@@ -1105,6 +1123,9 @@
     audioInputMode.disabled = disabled;
     const showList = audioInputMode.value === 'desktop' && hasDesktopBridge();
     desktopSourceSelect.disabled = disabled || !showList;
+    if (btnChooseDesktopSource) {
+      btnChooseDesktopSource.disabled = disabled || !showList;
+    }
     if (desktopSourceGrid) {
       desktopSourceGrid.setAttribute('aria-disabled', disabled || !showList ? 'true' : 'false');
       desktopSourceGrid.querySelectorAll('.desktop-source-card').forEach((el) => {
@@ -1116,7 +1137,20 @@
 
   /** Fill screen/window list from Electron main (desktopCapturer). */
   async function loadDesktopSources() {
+    if (desktopSourceInfo) {
+      desktopSourceInfo.textContent = 'Loading…';
+    }
+    if (desktopSourceGrid) {
+      desktopSourceGrid.innerHTML = '<div class="desktop-source-empty">Loading screens/windows…</div>';
+    }
     if (!hasDesktopBridge()) {
+      if (desktopSourceInfo) {
+        desktopSourceInfo.textContent = 'Bridge unavailable';
+      }
+      if (desktopSourceGrid) {
+        desktopSourceGrid.innerHTML =
+          '<div class="desktop-source-empty">Desktop source bridge unavailable. Restart the app.</div>';
+      }
       return;
     }
     desktopSourceSelect.innerHTML = '';
@@ -1125,10 +1159,13 @@
     placeholder.textContent = 'Select a source…';
     desktopSourceSelect.appendChild(placeholder);
     if (desktopSourceGrid) {
-      desktopSourceGrid.innerHTML = '';
+      desktopSourceGrid.innerHTML = '<div class="desktop-source-empty">Loading screens/windows…</div>';
     }
     try {
       const sources = await window.desktopAudio.getSources();
+      if (desktopSourceInfo) {
+        desktopSourceInfo.textContent = `${sources.length} source(s) found`;
+      }
       const sorted = [...sources].sort((a, b) => {
         const as = /screen|entire|display/i.test(a.name) ? 0 : 1;
         const bs = /screen|entire|display/i.test(b.name) ? 0 : 1;
@@ -1168,6 +1205,7 @@
             desktopSourceGrid.querySelectorAll('.desktop-source-card').forEach((el) => {
               el.classList.toggle('is-selected', el.dataset.sourceId === s.id);
             });
+            setDesktopModalOpen(false);
           });
           desktopSourceGrid.appendChild(card);
         }
@@ -1180,15 +1218,23 @@
             el.classList.toggle('is-selected', el.dataset.sourceId === firstId);
           });
         }
+      } else if (desktopSourceGrid) {
+        if (desktopSourceInfo) {
+          desktopSourceInfo.textContent = 'No sources found';
+        }
+        desktopSourceGrid.innerHTML = '<div class="desktop-source-empty">No screen/window sources found.</div>';
       }
     } catch (err) {
       console.error(err);
+      if (desktopSourceInfo) {
+        desktopSourceInfo.textContent = 'Load failed';
+      }
       const errOpt = document.createElement('option');
       errOpt.value = '';
       errOpt.textContent = 'Could not load sources';
       desktopSourceSelect.appendChild(errOpt);
       if (desktopSourceGrid) {
-        desktopSourceGrid.innerHTML = '<div class="name">Could not load sources</div>';
+        desktopSourceGrid.innerHTML = '<div class="desktop-source-empty">Could not load sources.</div>';
       }
     }
   }
@@ -1276,6 +1322,7 @@
     setAudioControlsDisabled(true);
     // Auto-hide controls when starting visualization.
     setMenuOpen(false);
+    setDesktopModalOpen(false);
 
     try {
       if (mode === 'desktop' && !hasDesktopBridge()) {
@@ -1293,7 +1340,9 @@
         setStatus('Starting desktop capture…', false);
         const sourceId = desktopSourceSelect.value;
         if (!sourceId) {
-          setStatus('Pick a screen or window in the list (use Refresh if empty).', false);
+          setStatus('Pick a screen or window in the popup chooser.', false);
+          await loadDesktopSources();
+          setDesktopModalOpen(true);
           btnStart.disabled = false;
           setAudioControlsDisabled(false);
           return;
@@ -1378,7 +1427,7 @@
     btnStart.disabled = false;
     setAudioControlsDisabled(false);
 
-    if (!statusLabel.textContent.includes('denied')) {
+    if (!statusLabel || !statusLabel.textContent.includes('denied')) {
       setStatus('Ready — choose audio source, then click Start', false);
     }
 
@@ -1411,6 +1460,35 @@
     loadDesktopSources();
   });
 
+  if (btnChooseDesktopSource) {
+    btnChooseDesktopSource.addEventListener('click', () => {
+      setDesktopModalOpen(true);
+    });
+  }
+
+  if (btnUseNativePicker) {
+    btnUseNativePicker.addEventListener('click', () => {
+      audioInputMode.value = 'picker';
+      persistInputMode();
+      updateDesktopSourceUi();
+      setDesktopModalOpen(false);
+    });
+  }
+
+  if (btnCloseDesktopModal) {
+    btnCloseDesktopModal.addEventListener('click', () => {
+      setDesktopModalOpen(false);
+    });
+  }
+
+  if (desktopSourceModal) {
+    desktopSourceModal.addEventListener('click', (event) => {
+      if (event.target === desktopSourceModal) {
+        setDesktopModalOpen(false);
+      }
+    });
+  }
+
   if (micSensitivity) {
     micSensitivity.addEventListener('input', () => {
       const parsed = Number(micSensitivity.value);
@@ -1438,6 +1516,7 @@
   if (audioInputMode.value === 'desktop' && hasDesktopBridge()) {
     loadDesktopSources();
   }
+  setDesktopModalOpen(false);
   setMenuOpen(false);
   resizeCanvas();
   ctx.fillStyle = '#0a0a0f';

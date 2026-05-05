@@ -85,7 +85,6 @@ body {
 }
 
 .toolbar-audio {
-  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -102,12 +101,8 @@ body {
 }
 
 .desktop-source-grid {
-  position: absolute;
-  top: calc(100% + 0.35rem);
-  left: 5.9rem;
-  z-index: 8;
-  width: min(36rem, 78vw);
-  max-height: 11rem;
+  width: 100%;
+  max-height: 60vh;
   overflow: auto;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
@@ -116,7 +111,42 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 10px;
   background: rgba(12, 12, 18, 0.85);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+
+.desktop-source-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.desktop-source-modal[hidden] {
+  display: none;
+}
+
+.desktop-source-dialog {
+  width: min(52rem, 92vw);
+  max-height: 80vh;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: #0e0e16;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+  padding: 0.65rem;
+}
+
+.desktop-source-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+  padding: 0 0.2rem;
+}
+
+#desktopSourceInfo {
+  margin-left: auto;
 }
 
 .desktop-source-card {
@@ -158,6 +188,14 @@ body {
   font-size: 0.74rem;
   border: 1px dashed rgba(255, 255, 255, 0.14);
   background: #07070b;
+}
+
+.desktop-source-empty {
+  grid-column: 1 / -1;
+  padding: 1rem 0.5rem;
+  text-align: center;
+  font-size: 0.82rem;
+  color: rgba(232, 232, 237, 0.7);
 }
 
 .desktop-source-card .name {

@@ -10,7 +10,7 @@ let mainWindow = null;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1100,
+    width: 1650,
     height: 650,
     title: 'Live EQ Visualizer',
     backgroundColor: '#0a0a0f',
@@ -43,7 +43,8 @@ app.whenReady().then(() => {
     const sources = await desktopCapturer.getSources({
       types: ['screen', 'window'],
       fetchWindowIcons: false,
-      thumbnailSize: { width: 320, height: 180 },
+      // Keep payload smaller so modal population is more reliable.
+      thumbnailSize: { width: 200, height: 112 },
     });
     return sources.map((s) => ({
       id: s.id,

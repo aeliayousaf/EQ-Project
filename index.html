@@ -36,7 +36,7 @@
           <select id="desktopSourceSelect" class="select-style select-desktop" aria-label="Screen or window to capture" disabled hidden>
             <option value="">Select a source…</option>
           </select>
-          <div id="desktopSourceGrid" class="desktop-source-grid" hidden aria-label="Screen and window previews"></div>
+          <button id="btnChooseDesktopSource" type="button" class="btn btn-ghost" hidden disabled>Choose screen/window</button>
           <button id="btnRefreshDesktop" type="button" class="btn btn-ghost" hidden disabled>Refresh list</button>
         </div>
         <div class="toolbar-style">
@@ -78,6 +78,18 @@
       <main class="stage">
         <canvas id="eqCanvas" aria-label="Live equalizer visualization"></canvas>
       </main>
+
+      <div id="desktopSourceModal" class="desktop-source-modal" hidden aria-hidden="true">
+        <div class="desktop-source-dialog" role="dialog" aria-modal="true" aria-label="Select a screen or window">
+          <div class="desktop-source-head">
+            <strong>Select screen or window</strong>
+            <span id="desktopSourceInfo" class="toolbar-label">Loading…</span>
+            <button id="btnUseNativePicker" type="button" class="btn btn-ghost">Use native picker</button>
+            <button id="btnCloseDesktopModal" type="button" class="btn btn-ghost">Close</button>
+          </div>
+          <div id="desktopSourceGrid" class="desktop-source-grid" aria-label="Screen and window previews"></div>
+        </div>
+      </div>
     </div>
 
     <script src="renderer.js"></script>
