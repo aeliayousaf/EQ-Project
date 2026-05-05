@@ -3,13 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; connect-src 'self' blob:;" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:;" />
     <title>Live EQ Visualizer</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <div class="app">
-      <header class="toolbar">
+    <div class="app" id="appRoot">
+      <button
+        id="btnToggleMenu"
+        type="button"
+        class="menu-toggle"
+        aria-label="Show controls"
+        title="Show controls"
+        aria-expanded="false"
+        aria-controls="toolbarPanel"
+      >
+        &#9881;
+      </button>
+
+      <header id="toolbarPanel" class="toolbar" aria-hidden="true">
         <div class="toolbar-start">
           <button id="btnStart" type="button" class="btn btn-primary">Start Visualizer</button>
           <button id="btnStop" type="button" class="btn btn-secondary" disabled>Stop</button>
@@ -24,6 +36,7 @@
           <select id="desktopSourceSelect" class="select-style select-desktop" aria-label="Screen or window to capture" disabled hidden>
             <option value="">Select a source…</option>
           </select>
+          <div id="desktopSourceGrid" class="desktop-source-grid" hidden aria-label="Screen and window previews"></div>
           <button id="btnRefreshDesktop" type="button" class="btn btn-ghost" hidden disabled>Refresh list</button>
         </div>
         <div class="toolbar-style">
@@ -43,17 +56,28 @@
             <option value="vuStereo">Stereo VU + bars</option>
             <option value="oscilloscope">Oscilloscope trace</option>
             <option value="ledGhostMatrix">LED matrix (ghost)</option>
+            <option value="kittGen2">KITT Gen 2 (3 center bars)</option>
           </select>
+        </div>
+        <div class="toolbar-sensitivity">
+          <label for="micSensitivity" class="toolbar-label">Sensitivity</label>
+          <input
+            id="micSensitivity"
+            class="sensitivity-range"
+            type="range"
+            min="0.4"
+            max="3"
+            step="0.05"
+            value="1"
+            aria-label="Microphone sensitivity"
+          />
+          <span id="sensitivityValue" class="sensitivity-value">1.00x</span>
         </div>
       </header>
 
       <main class="stage">
         <canvas id="eqCanvas" aria-label="Live equalizer visualization"></canvas>
       </main>
-
-      <footer class="footer">
-        <span id="statusLabel" class="status">Ready — choose audio source, then click Start</span>
-      </footer>
     </div>
 
     <script src="renderer.js"></script>

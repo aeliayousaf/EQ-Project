@@ -10,19 +10,27 @@
 
   const canvas = document.getElementById('eqCanvas');
   const ctx = canvas.getContext('2d');
+  const appRoot = document.getElementById('appRoot');
+  const toolbarPanel = document.getElementById('toolbarPanel');
+  const btnToggleMenu = document.getElementById('btnToggleMenu');
   const btnStart = document.getElementById('btnStart');
   const btnStop = document.getElementById('btnStop');
   const statusLabel = document.getElementById('statusLabel');
   const barStyleSelect = document.getElementById('barStyle');
   const audioInputMode = document.getElementById('audioInputMode');
   const desktopSourceSelect = document.getElementById('desktopSourceSelect');
+  const desktopSourceGrid = document.getElementById('desktopSourceGrid');
   const btnRefreshDesktop = document.getElementById('btnRefreshDesktop');
+  const micSensitivity = document.getElementById('micSensitivity');
+  const sensitivityValue = document.getElementById('sensitivityValue');
 
   const STYLE_STORAGE_KEY = 'live-eq-bar-style';
   const INPUT_MODE_STORAGE_KEY = 'live-eq-audio-input-mode';
+  const SENSITIVITY_STORAGE_KEY = 'live-eq-sensitivity';
 
   /** @type {'mic'|'desktop'|'picker'} */
   let activeInputMode = 'mic';
+  let sensitivity = 1;
 
   /** @type {MediaStream|null} */
   let mediaStream = null;
@@ -48,8 +56,55 @@
   const SMOOTHING = 0.65;
 
   function setStatus(text, listening) {
+    if (!statusLabel) {
+      return;
+    }
     statusLabel.textContent = text;
     statusLabel.classList.toggle('listening', !!listening);
+  }
+
+  function setMenuOpen(open) {
+    if (!appRoot || !toolbarPanel || !btnToggleMenu) {
+      return;
+    }
+    appRoot.classList.toggle('menu-open', open);
+    toolbarPanel.setAttribute('aria-hidden', open ? 'false' : 'true');
+    btnToggleMenu.setAttribute('aria-expanded', open ? 'true' : 'false');
+    const label = open ? 'Hide controls' : 'Show controls';
+    btnToggleMenu.setAttribute('aria-label', label);
+    btnToggleMenu.setAttribute('title', label);
+  }
+
+  function updateSensitivityLabel() {
+    if (!sensitivityValue) {
+      return;
+    }
+    sensitivityValue.textContent = `${sensitivity.toFixed(2)}x`;
+  }
+
+  function restoreSensitivityFromStorage() {
+    if (!micSensitivity) {
+      return;
+    }
+    try {
+      const saved = localStorage.getItem(SENSITIVITY_STORAGE_KEY);
+      const parsed = saved ? Number(saved) : Number(micSensitivity.value);
+      if (!Number.isNaN(parsed)) {
+        sensitivity = Math.min(3, Math.max(0.4, parsed));
+        micSensitivity.value = String(sensitivity);
+      }
+    } catch (_) {
+      sensitivity = Number(micSensitivity.value) || 1;
+    }
+    updateSensitivityLabel();
+  }
+
+  function persistSensitivity() {
+    try {
+      localStorage.setItem(SENSITIVITY_STORAGE_KEY, String(sensitivity));
+    } catch (_) {
+      /* ignore */
+    }
   }
 
   function resizeCanvas() {
@@ -232,10 +287,11 @@
     const gap = Math.max(2, Math.floor(w / 400));
     const totalGap = gap * (BAR_COUNT - 1);
     const barWidth = (w - totalGap) / BAR_COUNT;
-    const baseY = h * 0.88;
-    const maxBar = h * 0.72;
-    const reflectTop = baseY + 4;
-    const reflectHeight = h * 0.18;
+    // Anchor bars to the very bottom of the canvas.
+    const baseY = h - 1;
+    const maxBar = h * 0.84;
+    const reflectTop = Math.min(h - 1, baseY + 2);
+    const reflectHeight = h * 0.12;
     const centerY = h * 0.5;
     return {
       w,
@@ -273,11 +329,15 @@
     }
   }
 
-  /** Soft reflection under a bar sitting on baseY (classic styles). */
-  function drawReflection(c, x, refY, barWidth, barH, reflectHeight, fill, amp) {
-    const refH = Math.min(barH * 0.52, reflectHeight);
+  /** Soft reflection under a bar sitting on baseY (classic styles). Clamped to canvas bottom. */
+  function drawReflection(c, x, refY, barWidth, barH, reflectHeight, fill, amp, canvasH) {
+    const maxDown = Math.max(0, canvasH - refY);
+    const refH = Math.min(barH * 0.52, reflectHeight, maxDown);
+    if (refH < 1) {
+      return;
+    }
     c.save();
-    const fade = c.createLinearGradient(0, refY, 0, refY + reflectHeight);
+    const fade = c.createLinearGradient(0, refY, 0, refY + Math.max(refH, reflectHeight * 0.5));
     fade.addColorStop(0, fill);
     fade.addColorStop(1, 'rgba(10,10,15,0)');
     c.globalAlpha = 0.3 * (0.35 + amp);
@@ -294,7 +354,8 @@
       styleId === 'analogLamps' ||
       styleId === 'crtPhosphor' ||
       styleId === 'rackHiFi' ||
-      styleId === 'ledGhostMatrix'
+      styleId === 'ledGhostMatrix' ||
+      styleId === 'kittGen2'
     ) {
       return;
     }
@@ -345,7 +406,7 @@
         c.fillStyle = grad;
         c.fillRect(x, y, barWidth, barH);
 
-        drawReflection(c, x, reflectTop, barWidth, barH, reflectHeight, fill, amp);
+        drawReflection(c, x, reflectTop, barWidth, barH, reflectHeight, fill, amp, L.h);
       }
     },
 
@@ -377,7 +438,7 @@
         strokeRoundRect(c, x + 1, y + 1, barWidth - 2, barH - 2, rad * 0.6);
         c.restore();
 
-        drawReflection(c, x, reflectTop, barWidth, barH, reflectHeight, stroke, amp);
+        drawReflection(c, x, reflectTop, barWidth, barH, reflectHeight, stroke, amp, L.h);
       }
     },
 
@@ -405,7 +466,7 @@
         c.fillStyle = 'rgba(255,255,255,0.2)';
         c.fillRect(x + 1, y + 1, barWidth * 0.35, Math.min(barH * 0.35, 8));
 
-        drawReflection(c, x, reflectTop, barWidth, barH, reflectHeight, fill, amp);
+        drawReflection(c, x, reflectTop, barWidth, barH, reflectHeight, fill, amp, L.h);
       }
     },
 
@@ -519,7 +580,7 @@
         c.restore();
 
         const fillMid = `rgba(120, 200, 255, ${0.5 + amp * 0.35})`;
-        drawReflection(c, x, reflectTop, barWidth, barH, reflectHeight, fillMid, amp);
+        drawReflection(c, x, reflectTop, barWidth, barH, reflectHeight, fillMid, amp, L.h);
       }
     },
 
@@ -647,9 +708,9 @@
 
       const margin = L.w * 0.06;
       const panelX = margin;
-      const panelY = L.h * 0.12;
+      const panelY = L.h * 0.2;
       const panelW = L.w - margin * 2;
-      const panelH = L.h * 0.72;
+      const panelH = L.h * 0.78;
       c.fillStyle = '#d8cbb8';
       c.strokeStyle = '#0d0806';
       c.lineWidth = 3;
@@ -663,8 +724,8 @@
       c.fillStyle = '#0f0e0c';
       fillRoundRect(c, innerX, innerY, innerW, innerH, 4);
 
-      const baseY = innerY + innerH * 0.92;
-      const maxBar = innerH * 0.78;
+      const baseY = innerY + innerH - 1;
+      const maxBar = innerH * 0.9;
       const gap = Math.max(2, Math.floor(innerW / 400));
       const totalGap = gap * (BAR_COUNT - 1);
       const barWidth = (innerW - totalGap) / BAR_COUNT;
@@ -703,9 +764,10 @@
       vuSmoothedL = vuSmoothedL * smooth + lNeed * (1 - smooth);
       vuSmoothedR = vuSmoothedR * smooth + rNeed * (1 - smooth);
 
-      const stripH = L.h * 0.38;
-      const baseY = stripH * 0.82;
-      const maxBar = stripH * 0.62;
+      const stripH = L.h * 0.46;
+      const stripTop = L.h - stripH;
+      const baseY = L.h - 1;
+      const maxBar = stripH * 0.78;
       const gap = Math.max(2, Math.floor(L.w / 400));
       const totalGap = gap * (BAR_COUNT - 1);
       const barWidth = (L.w - totalGap) / BAR_COUNT;
@@ -724,12 +786,12 @@
 
       c.strokeStyle = 'rgba(255,255,255,0.08)';
       c.beginPath();
-      c.moveTo(0, stripH + 0.5);
-      c.lineTo(L.w, stripH + 0.5);
+      c.moveTo(0, stripTop - 0.5);
+      c.lineTo(L.w, stripTop - 0.5);
       c.stroke();
 
-      const R = Math.min(L.w, L.h) * 0.14;
-      const y0 = L.h * 0.72;
+      const R = Math.min(L.w, L.h) * 0.13;
+      const y0 = L.h * 0.42;
       drawVuMeter(c, L.w * 0.28, y0, R, vuSmoothedL, 'L');
       drawVuMeter(c, L.w * 0.72, y0, R, vuSmoothedR, 'R');
     },
@@ -749,8 +811,8 @@
       const colGap = Math.max(4, Math.floor(L.w / 140));
       const totalColGap = colGap * (LED_COLS - 1);
       const colW = (L.w - totalColGap) / LED_COLS;
-      const baseY = L.h * 0.88;
-      const maxStack = L.h * 0.72;
+      const baseY = L.h - 1;
+      const maxStack = L.h * 0.84;
       const segGap = Math.max(2, Math.floor(maxStack / 90));
       const segH = Math.max(3, (maxStack - (LED_ROWS - 1) * segGap) / LED_ROWS);
       const rad = Math.max(1.5, Math.min(4, segH * 0.22));
@@ -813,6 +875,103 @@
           c.restore();
           c.fillStyle = 'rgba(255,255,255,0.22)';
           c.fillRect(x + 1, segY + 1, colW * 0.35, Math.min(segH * 0.45, 5));
+        }
+      }
+    },
+
+    /**
+     * Center 3-bar KITT-like stack mirrored up/down from center line.
+     * Matches the "Mirror (up & down)" behavior, but with 3 segmented red bars.
+     */
+    kittGen2(c, L, heights, _extra = {}) {
+      c.fillStyle = '#000000';
+      c.fillRect(0, 0, L.w, L.h);
+
+      // Fewer rows => much thicker horizontal segment blocks.
+      const ROWS = 6;
+      const centerBand = meanSlice(heights, Math.floor(heights.length * 0.25), Math.floor(heights.length * 0.75));
+      const sideBandL = meanSlice(heights, 0, Math.floor(heights.length * 0.35));
+      const sideBandR = meanSlice(heights, Math.floor(heights.length * 0.65), heights.length);
+
+      // Make center bar the dominant "main" meter; side bars track softer content.
+      const centerAmp = Math.min(1, centerBand * 1.28 + Math.max(sideBandL, sideBandR) * 0.1);
+      // Side bars must mirror each other exactly (same wave/amplitude).
+      const sideSoftRaw = (sideBandL + sideBandR) * 0.5;
+      const sideSoft = Math.min(sideSoftRaw, centerBand * 0.78);
+      const amps = [
+        Math.min(1, sideSoft * 0.72 + centerBand * 0.06),
+        centerAmp,
+        Math.min(1, sideSoft * 0.72 + centerBand * 0.06),
+      ];
+
+      const totalW = L.w * 0.2;
+      const baseGap = Math.max(10, totalW * 0.12);
+      const baseBarW = (totalW - baseGap * 2) / 3;
+      // About 10% narrower bars.
+      const barW = baseBarW * 0.9;
+      // Bring the 3 vertical stacks closer together.
+      const barGap = baseGap * 0.78;
+      const groupW = barW * 3 + barGap * 2;
+      const startX = (L.w - groupW) / 2;
+      const xs = [startX, startX + barW + barGap, startX + (barW + barGap) * 2];
+
+      const centerY = L.h * 0.5;
+      const stackMax = L.h * 0.22;
+      // More spacing between each horizontal segment block.
+      const segGap = 6;
+      // Extra separation between the two innermost mirrored segments.
+      const centerSplitGap = 8;
+      // Use one shared segment height so left/center/right spacing is identical.
+      const segH = Math.max(3, (stackMax - (ROWS - 1) * segGap) / ROWS);
+      const rad = Math.max(1.2, Math.min(3.5, segH * 0.25));
+
+      function litColor(row) {
+        const t = row / Math.max(1, ROWS - 1);
+        if (t < 0.55) {
+          return '#ff1212';
+        }
+        if (t < 0.82) {
+          return '#ff2e2e';
+        }
+        return '#ff5454';
+      }
+
+      for (let i = 0; i < 3; i++) {
+        const x = xs[i];
+        const amp = amps[i];
+
+        for (let r = 0; r < ROWS; r++) {
+          const yUp = centerY - centerSplitGap / 2 - (r + 1) * segH - r * segGap;
+          const yDown = centerY + centerSplitGap / 2 + r * (segH + segGap);
+          const threshold = (r + 1) / ROWS;
+
+          // Fade top/bottom ends of stacks (r grows away from center).
+          const edgeT = r / Math.max(1, ROWS - 1);
+          // Broader fade: affects more segments toward top/bottom.
+          const endFade = Math.max(0.01, 1 - Math.pow(edgeT, 0.55) * 0.995);
+
+          // Off segments (upper + lower) for mirrored stack.
+          c.fillStyle = `rgba(34, 4, 6, ${0.13 + endFade * 0.5})`;
+          fillRoundRect(c, x, yUp, barW, segH, rad);
+          fillRoundRect(c, x, yDown, barW, segH, rad);
+
+          if (amp + 0.015 < threshold) {
+            continue;
+          }
+
+          const fill = litColor(r);
+          c.save();
+          c.shadowColor = fill;
+          c.shadowBlur = (10 + (i === 1 ? 3 : 0)) * (0.45 + endFade * 0.78);
+          c.fillStyle = fill;
+          c.globalAlpha = 0.1 + endFade * 0.9;
+          fillRoundRect(c, x, yUp, barW, segH, rad);
+          fillRoundRect(c, x, yDown, barW, segH, rad);
+          c.restore();
+
+          c.fillStyle = `rgba(255,190,170,${0.02 + endFade * 0.17})`;
+          c.fillRect(x + 1, yUp + 1, barW * 0.38, Math.min(segH * 0.42, 5));
+          c.fillRect(x + 1, yDown + 1, barW * 0.38, Math.min(segH * 0.42, 5));
         }
       }
     },
@@ -921,14 +1080,24 @@
   function updateDesktopSourceUi() {
     const mode = audioInputMode.value;
     const showList = mode === 'desktop' && hasDesktopBridge();
-    desktopSourceSelect.hidden = !showList;
+    // Keep native select hidden; we use thumbnail cards as the visual picker.
+    desktopSourceSelect.hidden = true;
+    if (desktopSourceGrid) {
+      desktopSourceGrid.hidden = !showList;
+    }
     btnRefreshDesktop.hidden = !showList;
     if (!showList) {
       desktopSourceSelect.disabled = true;
+      if (desktopSourceGrid) {
+        desktopSourceGrid.setAttribute('aria-disabled', 'true');
+      }
       btnRefreshDesktop.disabled = true;
       return;
     }
     desktopSourceSelect.disabled = false;
+    if (desktopSourceGrid) {
+      desktopSourceGrid.setAttribute('aria-disabled', 'false');
+    }
     btnRefreshDesktop.disabled = false;
   }
 
@@ -936,6 +1105,12 @@
     audioInputMode.disabled = disabled;
     const showList = audioInputMode.value === 'desktop' && hasDesktopBridge();
     desktopSourceSelect.disabled = disabled || !showList;
+    if (desktopSourceGrid) {
+      desktopSourceGrid.setAttribute('aria-disabled', disabled || !showList ? 'true' : 'false');
+      desktopSourceGrid.querySelectorAll('.desktop-source-card').forEach((el) => {
+        el.disabled = disabled || !showList;
+      });
+    }
     btnRefreshDesktop.disabled = disabled || !showList;
   }
 
@@ -949,6 +1124,9 @@
     placeholder.value = '';
     placeholder.textContent = 'Select a source…';
     desktopSourceSelect.appendChild(placeholder);
+    if (desktopSourceGrid) {
+      desktopSourceGrid.innerHTML = '';
+    }
     try {
       const sources = await window.desktopAudio.getSources();
       const sorted = [...sources].sort((a, b) => {
@@ -961,9 +1139,47 @@
         opt.value = s.id;
         opt.textContent = s.name;
         desktopSourceSelect.appendChild(opt);
+
+        if (desktopSourceGrid) {
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'desktop-source-card';
+          card.dataset.sourceId = s.id;
+          const mediaWrap = document.createElement('div');
+          if (s.thumbnailDataUrl) {
+            const img = document.createElement('img');
+            img.alt = '';
+            img.src = s.thumbnailDataUrl;
+            mediaWrap.appendChild(img);
+          } else {
+            const ph = document.createElement('div');
+            ph.className = 'desktop-source-placeholder';
+            ph.textContent = 'No preview';
+            mediaWrap.appendChild(ph);
+          }
+          const name = document.createElement('div');
+          name.className = 'name';
+          name.title = s.name;
+          name.textContent = s.name;
+          card.appendChild(mediaWrap);
+          card.appendChild(name);
+          card.addEventListener('click', () => {
+            desktopSourceSelect.value = s.id;
+            desktopSourceGrid.querySelectorAll('.desktop-source-card').forEach((el) => {
+              el.classList.toggle('is-selected', el.dataset.sourceId === s.id);
+            });
+          });
+          desktopSourceGrid.appendChild(card);
+        }
       }
       if (sorted.length && desktopSourceSelect.options.length > 1) {
         desktopSourceSelect.selectedIndex = 1;
+        if (desktopSourceGrid) {
+          const firstId = desktopSourceSelect.value;
+          desktopSourceGrid.querySelectorAll('.desktop-source-card').forEach((el) => {
+            el.classList.toggle('is-selected', el.dataset.sourceId === firstId);
+          });
+        }
       }
     } catch (err) {
       console.error(err);
@@ -971,6 +1187,9 @@
       errOpt.value = '';
       errOpt.textContent = 'Could not load sources';
       desktopSourceSelect.appendChild(errOpt);
+      if (desktopSourceGrid) {
+        desktopSourceGrid.innerHTML = '<div class="name">Could not load sources</div>';
+      }
     }
   }
 
@@ -1026,7 +1245,8 @@
     for (let i = 0; i < BAR_COUNT; i++) {
       const t = (i + 0.5) / BAR_COUNT;
       const binIndex = lowSkip + Math.floor(t * t * usable * 0.92);
-      const v = frequencyData[binIndex] / 255;
+      const raw = frequencyData[binIndex] / 255;
+      const v = Math.min(1, raw * sensitivity);
       smoothed[i] = smoothed[i] * SMOOTHING + v * (1 - SMOOTHING);
       barHeights.push(smoothed[i]);
     }
@@ -1054,6 +1274,8 @@
     const mode = audioInputMode.value;
     btnStart.disabled = true;
     setAudioControlsDisabled(true);
+    // Auto-hide controls when starting visualization.
+    setMenuOpen(false);
 
     try {
       if (mode === 'desktop' && !hasDesktopBridge()) {
@@ -1189,16 +1411,34 @@
     loadDesktopSources();
   });
 
+  if (micSensitivity) {
+    micSensitivity.addEventListener('input', () => {
+      const parsed = Number(micSensitivity.value);
+      sensitivity = Number.isNaN(parsed) ? 1 : parsed;
+      updateSensitivityLabel();
+      persistSensitivity();
+    });
+  }
+
+  if (btnToggleMenu) {
+    btnToggleMenu.addEventListener('click', () => {
+      const isOpen = appRoot && appRoot.classList.contains('menu-open');
+      setMenuOpen(!isOpen);
+    });
+  }
+
   window.addEventListener('resize', () => {
     resizeCanvas();
   });
 
   restoreBarStyleFromStorage();
   restoreInputModeFromStorage();
+  restoreSensitivityFromStorage();
   updateDesktopSourceUi();
   if (audioInputMode.value === 'desktop' && hasDesktopBridge()) {
     loadDesktopSources();
   }
+  setMenuOpen(false);
   resizeCanvas();
   ctx.fillStyle = '#0a0a0f';
   ctx.fillRect(0, 0, canvas.width, canvas.height);

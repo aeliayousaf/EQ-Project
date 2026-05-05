@@ -10,6 +10,6 @@ contextBridge.exposeInMainWorld('appInfo', {
 });
 
 contextBridge.exposeInMainWorld('desktopAudio', {
-  /** @returns {Promise<{ id: string, name: string }[]>} */
+  /** @returns {Promise<{ id: string, name: string, thumbnailDataUrl: string }[]>} */
   getSources: () => ipcRenderer.invoke('desktop-audio:get-sources'),
 });

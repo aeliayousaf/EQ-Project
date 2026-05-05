@@ -43,8 +43,13 @@ app.whenReady().then(() => {
     const sources = await desktopCapturer.getSources({
       types: ['screen', 'window'],
       fetchWindowIcons: false,
+      thumbnailSize: { width: 320, height: 180 },
     });
-    return sources.map((s) => ({ id: s.id, name: s.name }));
+    return sources.map((s) => ({
+      id: s.id,
+      name: s.name,
+      thumbnailDataUrl: s.thumbnail ? s.thumbnail.toDataURL() : '',
+    }));
   });
 
   createWindow();
