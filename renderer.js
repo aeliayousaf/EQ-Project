@@ -888,7 +888,7 @@
       c.fillRect(0, 0, L.w, L.h);
 
       // Fewer rows => much thicker horizontal segment blocks.
-      const ROWS = 6;
+      const ROWS = 10;
       const centerBand = meanSlice(heights, Math.floor(heights.length * 0.25), Math.floor(heights.length * 0.75));
       const sideBandL = meanSlice(heights, 0, Math.floor(heights.length * 0.35));
       const sideBandR = meanSlice(heights, Math.floor(heights.length * 0.65), heights.length);
@@ -904,25 +904,24 @@
         Math.min(1, sideSoft * 0.72 + centerBand * 0.06),
       ];
 
-      const totalW = L.w * 0.2;
-      const baseGap = Math.max(10, totalW * 0.12);
-      const baseBarW = (totalW - baseGap * 2) / 3;
-      // About 10% narrower bars.
-      const barW = baseBarW * 0.9;
-      // Bring the 3 vertical stacks closer together.
-      const barGap = baseGap * 0.78;
+      // Keep KITT mode geometry fixed-size (not screen-scaled).
+      const u = window.devicePixelRatio || 1;
+      const barW = 34 * u;
+      const barGap = 24 * u;
       const groupW = barW * 3 + barGap * 2;
       const startX = (L.w - groupW) / 2;
       const xs = [startX, startX + barW + barGap, startX + (barW + barGap) * 2];
 
       const centerY = L.h * 0.5;
-      const stackMax = L.h * 0.22;
+      const stackMax = 162 * u;
       // More spacing between each horizontal segment block.
-      const segGap = 6;
+      const segGap = 6 * u;
       // Extra separation between the two innermost mirrored segments.
-      const centerSplitGap = 8;
-      // Use one shared segment height so left/center/right spacing is identical.
-      const segH = Math.max(3, (stackMax - (ROWS - 1) * segGap) / ROWS);
+      const centerSplitGap = 8 * u;
+      // Base segment height for the stack…
+      let segH = Math.max(3, (stackMax - (ROWS - 1) * segGap) / ROWS);
+      // …then shrink each box vertically without changing stack band.
+      segH *= 0.7;
       const rad = Math.max(1.2, Math.min(3.5, segH * 0.25));
 
       function litColor(row) {
@@ -939,6 +938,7 @@
       for (let i = 0; i < 3; i++) {
         const x = xs[i];
         const amp = amps[i];
+        const sideFade = i === 1 ? 1 : 0.62;
 
         for (let r = 0; r < ROWS; r++) {
           const yUp = centerY - centerSplitGap / 2 - (r + 1) * segH - r * segGap;
@@ -951,7 +951,7 @@
           const endFade = Math.max(0.01, 1 - Math.pow(edgeT, 0.55) * 0.995);
 
           // Off segments (upper + lower) for mirrored stack.
-          c.fillStyle = `rgba(34, 4, 6, ${0.13 + endFade * 0.5})`;
+          c.fillStyle = `rgba(34, 4, 6, ${(0.13 + endFade * 0.5) * (i === 1 ? 1 : 0.8)})`;
           fillRoundRect(c, x, yUp, barW, segH, rad);
           fillRoundRect(c, x, yDown, barW, segH, rad);
 
@@ -962,14 +962,14 @@
           const fill = litColor(r);
           c.save();
           c.shadowColor = fill;
-          c.shadowBlur = (10 + (i === 1 ? 3 : 0)) * (0.45 + endFade * 0.78);
+          c.shadowBlur = (10 + (i === 1 ? 3 : 0)) * (0.45 + endFade * 0.78) * sideFade;
           c.fillStyle = fill;
-          c.globalAlpha = 0.1 + endFade * 0.9;
+          c.globalAlpha = (0.1 + endFade * 0.9) * sideFade;
           fillRoundRect(c, x, yUp, barW, segH, rad);
           fillRoundRect(c, x, yDown, barW, segH, rad);
           c.restore();
 
-          c.fillStyle = `rgba(255,190,170,${0.02 + endFade * 0.17})`;
+          c.fillStyle = `rgba(255,190,170,${(0.02 + endFade * 0.17) * sideFade})`;
           c.fillRect(x + 1, yUp + 1, barW * 0.38, Math.min(segH * 0.42, 5));
           c.fillRect(x + 1, yDown + 1, barW * 0.38, Math.min(segH * 0.42, 5));
         }
