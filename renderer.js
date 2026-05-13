@@ -43,8 +43,16 @@
   let audioContext = null;
   /** @type {AnalyserNode|null} */
   let analyser = null;
+  /** @type {AnalyserNode|null} */
+  let analyserL = null;
+  /** @type {AnalyserNode|null} */
+  let analyserR = null;
   /** @type {Uint8Array|null} */
   let frequencyData = null;
+  /** @type {Float32Array|null} */
+  let frequencyDataL = null;
+  /** @type {Float32Array|null} */
+  let frequencyDataR = null;
   /** @type {Uint8Array|null} — waveform buffer for oscilloscope / VU smoothing */
   let timeDomainData = null;
 
@@ -56,9 +64,208 @@
   const smoothed = [];
 
   const FFT_SIZE = 2048;
+  const LOG_DB_FFT_SIZE = 8192;
+  const LOG_DB_F_MIN = 20;
+  const LOG_DB_F_MAX = 20000;
+  const LOG_DB_DISPLAY_MIN = -72;
+  const LOG_DB_DISPLAY_MAX = 0;
   /** How many vertical bars to draw (subset of frequency bins) */
   const BAR_COUNT = 64;
   const SMOOTHING = 0.65;
+
+  function usesLogDbStereoChart(styleId) {
+    return styleId === 'logDbStereo';
+  }
+
+  function usesLogDbStereoCapture(styleId) {
+    return usesLogDbStereoChart(styleId);
+  }
+
+  function configureLogDbAnalyser(node) {
+    node.fftSize = LOG_DB_FFT_SIZE;
+    node.smoothingTimeConstant = 0.75;
+    node.minDecibels = -90;
+    node.maxDecibels = 0;
+  }
+
+  function formatHzLabel(hz) {
+    if (hz >= 1000) {
+      const k = hz / 1000;
+      return Number.isInteger(k) ? `${k}k` : `${k.toFixed(1)}k`;
+    }
+    return String(Math.round(hz));
+  }
+
+  function getLogDbLayout(w, h) {
+    const padL = Math.max(44, Math.round(w * 0.055));
+    const padR = Math.max(14, Math.round(w * 0.02));
+    const padT = Math.max(26, Math.round(h * 0.08));
+    const padB = Math.max(30, Math.round(h * 0.1));
+    const chartW = Math.max(1, w - padL - padR);
+    const chartH = Math.max(1, h - padT - padB);
+    return { w, h, padL, padR, padT, padB, chartW, chartH };
+  }
+
+  function dbAtFrequency(buf, sampleRate, fftSize, freq) {
+    if (!buf || !buf.length || freq <= 0) {
+      return LOG_DB_DISPLAY_MIN;
+    }
+    const binContin = (freq * fftSize) / sampleRate;
+    const i0 = Math.floor(binContin);
+    const i1 = i0 + 1;
+    const frac = binContin - i0;
+    if (i0 < 0) {
+      return LOG_DB_DISPLAY_MIN;
+    }
+    const read = (i) => {
+      if (i < 0 || i >= buf.length) {
+        return LOG_DB_DISPLAY_MIN;
+      }
+      const v = buf[i];
+      return Number.isFinite(v) ? v : LOG_DB_DISPLAY_MIN;
+    };
+    const v0 = read(i0);
+    const v1 = read(i1);
+    return v0 + (v1 - v0) * frac;
+  }
+
+  function applySensitivityDb(db) {
+    const gainDb = 20 * Math.log10(Math.max(0.0001, sensitivity));
+    return db + gainDb;
+  }
+
+  function clampDisplayDb(db) {
+    return Math.max(LOG_DB_DISPLAY_MIN, Math.min(LOG_DB_DISPLAY_MAX, db));
+  }
+
+  function dbToY(db, layout) {
+    const t = (clampDisplayDb(db) - LOG_DB_DISPLAY_MIN) / (LOG_DB_DISPLAY_MAX - LOG_DB_DISPLAY_MIN);
+    return layout.padT + (1 - t) * layout.chartH;
+  }
+
+  function hzToX(hz, fMin, fMax, layout) {
+    const logMin = Math.log10(fMin);
+    const logMax = Math.log10(fMax);
+    const t = (Math.log10(Math.max(fMin, hz)) - logMin) / (logMax - logMin);
+    return layout.padL + t * layout.chartW;
+  }
+
+  function drawLogDbStereoChart(c, layout, sampleRate, fftSize, bufL, bufR) {
+    const nyquist = sampleRate * 0.5;
+    const fMin = LOG_DB_F_MIN;
+    const fMax = Math.min(LOG_DB_F_MAX, nyquist);
+    const logMin = Math.log10(fMin);
+    const logMax = Math.log10(fMax);
+
+    const bg = c.createLinearGradient(0, 0, 0, layout.h);
+    bg.addColorStop(0, '#0c0e14');
+    bg.addColorStop(1, '#07080c');
+    c.fillStyle = bg;
+    c.fillRect(0, 0, layout.w, layout.h);
+
+    c.save();
+    c.strokeStyle = 'rgba(255,255,255,0.08)';
+    c.lineWidth = 1;
+    c.beginPath();
+    c.moveTo(layout.padL, layout.padT);
+    c.lineTo(layout.padL, layout.padT + layout.chartH);
+    c.lineTo(layout.padL + layout.chartW, layout.padT + layout.chartH);
+    c.stroke();
+
+    const dbTicks = [-60, -48, -36, -24, -12, 0];
+    c.fillStyle = 'rgba(200,210,230,0.55)';
+    c.font = `${Math.max(10, Math.round(layout.w * 0.011))}px system-ui,Segoe UI,sans-serif`;
+    c.textAlign = 'right';
+    c.textBaseline = 'middle';
+    for (const db of dbTicks) {
+      const y = dbToY(db, layout);
+      c.strokeStyle = db === 0 ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.06)';
+      c.beginPath();
+      c.moveTo(layout.padL, y);
+      c.lineTo(layout.padL + layout.chartW, y);
+      c.stroke();
+      c.fillText(`${db}`, layout.padL - 6, y);
+    }
+
+    const hzTicks = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000].filter((hz) => hz >= fMin && hz <= fMax);
+    c.textAlign = 'center';
+    c.textBaseline = 'top';
+    for (const hz of hzTicks) {
+      const x = hzToX(hz, fMin, fMax, layout);
+      c.strokeStyle = 'rgba(255,255,255,0.06)';
+      c.beginPath();
+      c.moveTo(x, layout.padT);
+      c.lineTo(x, layout.padT + layout.chartH);
+      c.stroke();
+      c.fillStyle = 'rgba(200,210,230,0.5)';
+      c.fillText(formatHzLabel(hz), x, layout.padT + layout.chartH + 6);
+    }
+    c.restore();
+
+    const cols = Math.min(Math.ceil(layout.chartW), 720);
+    const pointsL = [];
+    const pointsR = [];
+    for (let col = 0; col < cols; col++) {
+      const t = cols === 1 ? 0 : col / (cols - 1);
+      const logF = logMin + t * (logMax - logMin);
+      const freq = Math.pow(10, logF);
+      const x = layout.padL + t * layout.chartW;
+      const dbL = clampDisplayDb(applySensitivityDb(dbAtFrequency(bufL, sampleRate, fftSize, freq)));
+      const dbR = clampDisplayDb(applySensitivityDb(dbAtFrequency(bufR, sampleRate, fftSize, freq)));
+      pointsL.push({ x, y: dbToY(dbL, layout) });
+      pointsR.push({ x, y: dbToY(dbR, layout) });
+    }
+
+    function strokeSpectrum(points, stroke, fillTop) {
+      if (!points.length) {
+        return;
+      }
+      c.save();
+      c.beginPath();
+      c.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length; i++) {
+        c.lineTo(points[i].x, points[i].y);
+      }
+      c.strokeStyle = stroke;
+      c.lineWidth = Math.max(1.5, layout.w * 0.0016);
+      c.shadowColor = stroke;
+      c.shadowBlur = 10;
+      c.stroke();
+      c.restore();
+
+      c.save();
+      c.globalAlpha = 0.14;
+      c.beginPath();
+      c.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length; i++) {
+        c.lineTo(points[i].x, points[i].y);
+      }
+      c.lineTo(points[points.length - 1].x, fillTop);
+      c.lineTo(points[0].x, fillTop);
+      c.closePath();
+      c.fillStyle = stroke;
+      c.fill();
+      c.restore();
+    }
+
+    strokeSpectrum(pointsL, 'rgba(70, 210, 255, 0.95)', layout.padT + layout.chartH);
+    strokeSpectrum(pointsR, 'rgba(255, 120, 190, 0.95)', layout.padT + layout.chartH);
+
+    const legendY = layout.padT + 8;
+    const legendX = layout.padL + layout.chartW - 8;
+    c.save();
+    c.font = `${Math.max(10, Math.round(layout.w * 0.011))}px system-ui,Segoe UI,sans-serif`;
+    c.textAlign = 'right';
+    c.textBaseline = 'top';
+    c.fillStyle = 'rgba(70, 210, 255, 0.95)';
+    c.fillText('L', legendX - 44, legendY);
+    c.fillStyle = 'rgba(255, 120, 190, 0.95)';
+    c.fillText('R', legendX, legendY);
+    c.fillStyle = 'rgba(200,210,230,0.45)';
+    c.textAlign = 'left';
+    c.fillText('dBFS', layout.padL, layout.padT - 2);
+    c.restore();
+  }
 
   function setStatus(text, listening) {
     if (!statusLabel) {
@@ -372,7 +579,8 @@
       styleId === 'crtPhosphor' ||
       styleId === 'rackHiFi' ||
       styleId === 'ledGhostMatrix' ||
-      styleId === 'kittGen2'
+      styleId === 'kittGen2' ||
+      styleId === 'logDbStereo'
     ) {
       return;
     }
@@ -1269,13 +1477,37 @@
   }
 
   function drawFrame() {
-    if (!analyser || !frequencyData) {
-      return;
-    }
-
     resizeCanvas();
     const w = canvas.width;
     const h = canvas.height;
+    const styleId = getBarStyleId();
+
+    if (usesLogDbStereoChart(styleId)) {
+      if (!analyserL || !analyserR || !frequencyDataL || !frequencyDataR || !audioContext) {
+        return;
+      }
+
+      analyserL.getFloatFrequencyData(frequencyDataL);
+      analyserR.getFloatFrequencyData(frequencyDataR);
+
+      ctx.fillStyle = '#0a0a0f';
+      ctx.fillRect(0, 0, w, h);
+      drawLogDbStereoChart(
+        ctx,
+        getLogDbLayout(w, h),
+        audioContext.sampleRate,
+        analyserL.fftSize,
+        frequencyDataL,
+        frequencyDataR
+      );
+
+      animationId = requestAnimationFrame(drawFrame);
+      return;
+    }
+
+    if (!analyser || !frequencyData) {
+      return;
+    }
 
     analyser.getByteFrequencyData(frequencyData);
 
@@ -1297,7 +1529,6 @@
       barHeights.push(smoothed[i]);
     }
 
-    const styleId = getBarStyleId();
     const needsTime = styleId === 'vuStereo' || styleId === 'oscilloscope';
     const extra = {};
     if (needsTime && timeDomainData) {
@@ -1365,15 +1596,27 @@
         await audioContext.resume();
       }
       const graphSource = audioContext.createMediaStreamSource(mediaStream);
+      const captureStyleId = getBarStyleId();
 
-      analyser = audioContext.createAnalyser();
-      analyser.fftSize = FFT_SIZE;
-      analyser.smoothingTimeConstant = 0.5;
-
-      graphSource.connect(analyser);
-
-      frequencyData = new Uint8Array(analyser.frequencyBinCount);
-      timeDomainData = new Uint8Array(analyser.fftSize);
+      if (usesLogDbStereoCapture(captureStyleId)) {
+        const splitter = audioContext.createChannelSplitter(2);
+        analyserL = audioContext.createAnalyser();
+        analyserR = audioContext.createAnalyser();
+        configureLogDbAnalyser(analyserL);
+        configureLogDbAnalyser(analyserR);
+        graphSource.connect(splitter);
+        splitter.connect(analyserL, 0);
+        splitter.connect(analyserR, 1);
+        frequencyDataL = new Float32Array(analyserL.frequencyBinCount);
+        frequencyDataR = new Float32Array(analyserR.frequencyBinCount);
+      } else {
+        analyser = audioContext.createAnalyser();
+        analyser.fftSize = FFT_SIZE;
+        analyser.smoothingTimeConstant = 0.5;
+        graphSource.connect(analyser);
+        frequencyData = new Uint8Array(analyser.frequencyBinCount);
+        timeDomainData = new Uint8Array(analyser.fftSize);
+      }
 
       btnStop.disabled = false;
       const listenLabel =
@@ -1417,7 +1660,11 @@
     }
 
     analyser = null;
+    analyserL = null;
+    analyserR = null;
     frequencyData = null;
+    frequencyDataL = null;
+    frequencyDataR = null;
     timeDomainData = null;
     vuSmoothedL = 0;
     vuSmoothedR = 0;
@@ -1445,7 +1692,16 @@
   });
 
   barStyleSelect.addEventListener('change', () => {
+    const nextStyle = getBarStyleId();
+    const wasLogDb = usesLogDbStereoCapture(barStyleSelect.dataset.activeCapture || '');
+    const willLogDb = usesLogDbStereoCapture(nextStyle);
     persistBarStyle();
+    barStyleSelect.dataset.activeCapture = nextStyle;
+    if (animationId && wasLogDb !== willLogDb) {
+      stopVisualizer().then(() => {
+        startVisualizer();
+      });
+    }
   });
 
   audioInputMode.addEventListener('change', () => {
@@ -1510,6 +1766,7 @@
   });
 
   restoreBarStyleFromStorage();
+  barStyleSelect.dataset.activeCapture = getBarStyleId();
   restoreInputModeFromStorage();
   restoreSensitivityFromStorage();
   updateDesktopSourceUi();
